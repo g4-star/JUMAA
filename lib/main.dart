@@ -20138,7 +20138,30 @@ class _ChatListScreenState extends State<ChatListScreen> {
               Icons.people_outline,
               size: 48,
               color: Color(0xFF075E54),
-            ),class TenantChatConversationScreen extends StatefulWidget {
+            ),
+          ),
+          const SizedBox(height: 22),
+          const Center(
+            child: Text(
+              'No apartment members yet',
+              style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Center(
+            child: Text(
+              'Your landlord and other tenants will appear here when they are available.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Colors.grey.shade600, fontSize: 14),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class TenantChatConversationScreen extends StatefulWidget {
   final String conversationId;
   final String currentUserId;
   final Map<String, dynamic> contact;
@@ -20200,7 +20223,7 @@ class _TenantChatConversationScreenState
 
   void _subscribeToMessages() {
     _messageChannel = _supabase
-        .channel('jumaa_chat_\${widget.conversationId}_\${widget.currentUserId}')
+        .channel('jumaa_chat_' + widget.conversationId + '_' + widget.currentUserId)
         .onPostgresChanges(
           event: PostgresChangeEvent.insert,
           schema: 'public',
