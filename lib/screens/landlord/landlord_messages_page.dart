@@ -72,6 +72,9 @@ class _LandlordMessagesPageState extends State<LandlordMessagesPage> {
           table: 'messages',
           callback: (payload) {
             final row = payload.newRecord;
+            if (row['receiver_id']?.toString() == _currentUserId) {
+              unawaited(_markMessageDelivered(row['id']?.toString() ?? ''));
+            }
             if (row['sender_id']?.toString() == _currentUserId ||
                 row['receiver_id']?.toString() == _currentUserId) {
               unawaited(_refreshContacts());
@@ -91,6 +94,23 @@ class _LandlordMessagesPageState extends State<LandlordMessagesPage> {
           },
         )
         .subscribe();
+  }
+
+  Future<void> _markMessageDelivered(String messageId) async {
+    if (messageId.isEmpty || _currentUserId.isEmpty) return;
+    try {
+      await _supabase
+          .from('messages')
+          .update({
+            'status': 'delivered',
+            'delivered_at': DateTime.now().toUtc().toIso8601String(),
+          })
+          .eq('id', messageId)
+          .eq('receiver_id', _currentUserId)
+          .eq('status', 'sent');
+    } catch (e) {
+      debugPrint('LANDLORD INBOX DELIVERY RECEIPT ERROR: $e');
+    }
   }
 
   Future<void> _refreshContacts() async {
