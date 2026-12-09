@@ -109,6 +109,14 @@ class _LandlordMessagesPageState extends State<LandlordMessagesPage> {
 
       final property = propertyRows.first;
       final ownerId = property['owner_id']?.toString() ?? '';
+      final assignedLandlordId =
+          property['landlord_id']?.toString() ?? '';
+
+      if (assignedLandlordId != _currentUserId) {
+        throw Exception(
+          'This account is no longer assigned to manage this property.',
+        );
+      }
 
       debugPrint(
         'LANDLORD MESSAGES: property=${property['name']} '
