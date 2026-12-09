@@ -27,7 +27,9 @@ class _LandlordMessagesPageState extends State<LandlordMessagesPage> {
 
   String _search = '';
   bool _loading = true;
+  bool _refreshingContacts = false;
   String? _error;
+  RealtimeChannel? _inboxChannel;
 
   String get _currentUserId => _supabase.auth.currentUser?.id ?? '';
 
@@ -46,13 +48,59 @@ class _LandlordMessagesPageState extends State<LandlordMessagesPage> {
       'currentUser=$_currentUserId',
     );
 
+    _subscribeToInboxUpdates();
     _loadContacts();
   }
 
   @override
   void dispose() {
     _searchController.dispose();
+    final channel = _inboxChannel;
+    if (channel != null) {
+      unawaited(_supabase.removeChannel(channel));
+    }
     super.dispose();
+  }
+
+  void _subscribeToInboxUpdates() {
+    if (_currentUserId.isEmpty) return;
+    _inboxChannel = _supabase
+        .channel('jumaa_landlord_inbox_' + _currentUserId)
+        .onPostgresChanges(
+          event: PostgresChangeEvent.insert,
+          schema: 'public',
+          table: 'messages',
+          callback: (payload) {
+            final row = payload.newRecord;
+            if (row['sender_id']?.toString() == _currentUserId ||
+                row['receiver_id']?.toString() == _currentUserId) {
+              unawaited(_refreshContacts());
+            }
+          },
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.update,
+          schema: 'public',
+          table: 'messages',
+          callback: (payload) {
+            final row = payload.newRecord;
+            if (row['sender_id']?.toString() == _currentUserId ||
+                row['receiver_id']?.toString() == _currentUserId) {
+              unawaited(_refreshContacts());
+            }
+          },
+        )
+        .subscribe();
+  }
+
+  Future<void> _refreshContacts() async {
+    if (!mounted || _refreshingContacts) return;
+    _refreshingContacts = true;
+    try {
+      await _loadContacts();
+    } finally {
+      _refreshingContacts = false;
+    }
   }
 
   Future<void> _loadContacts() async {
