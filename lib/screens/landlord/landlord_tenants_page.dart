@@ -277,92 +277,63 @@ class _LandlordTenantsPageState extends State<LandlordTenantsPage> {
     Map<String, dynamic> tenant,
   ) async {
     final tenantId = tenant['id']?.toString();
-    final tenantEmail = tenant['email']?.toString() ?? '';
     final tenantName = tenant['full_name']?.toString() ?? 'this tenant';
 
     if (tenantId == null || tenantId.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Unable to delete tenant: missing tenant ID.'),
-        ),
+        const SnackBar(content: Text('Unable to request removal: missing tenant ID.')),
       );
       return;
     }
 
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (dialogContext) {
-        return AlertDialog(
-          title: const Text('Delete Tenant?'),
-          content: Text(
-            'Are you sure you want to permanently delete $tenantName?\\n\\n'
-            'This will remove the tenant from the property and delete '
-            'their JUMAA account access. This action cannot be undone.',
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Request tenant removal?'),
+        content: Text(
+          'A verification request will be sent to $tenantName. '
+          'The tenant must sign in and choose YES before their account access '
+          'can be removed. If they choose NO or do not respond within 48 hours, '
+          'the account will not be deleted.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext, false),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              style: FilledButton.styleFrom(backgroundColor: Colors.red),
-              onPressed: () => Navigator.pop(dialogContext, true),
-              child: const Text('Delete Permanently'),
-            ),
-          ],
-        );
-      },
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Send verification request'),
+          ),
+        ],
+      ),
     );
 
-    if (confirmed != true) return;
-
-    if (!context.mounted) return;
-
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => const Center(child: CircularProgressIndicator()),
-    );
+    if (confirmed != true || !context.mounted) return;
 
     try {
-      final response = await _supabase.functions.invoke(
-        'delete-tenant-account',
-        body: {'tenant_id': tenantId, 'email': tenantEmail},
+      final requestId = await _supabase.rpc(
+        'request_tenant_deletion',
+        params: {'p_tenant_id': tenantId},
       );
 
-      if (context.mounted) {
-        Navigator.of(context).pop();
-      }
-
-      if (response.data is Map && response.data['success'] == false) {
-        throw Exception(
-          response.data['error']?.toString() ?? 'Tenant deletion failed.',
-        );
-      }
-
       if (!context.mounted) return;
-
-      await _loadTenants();
-
-      if (!context.mounted) return;
-
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('$tenantName has been permanently deleted.'),
-          backgroundColor: Colors.green,
+          content: Text(
+            'Verification request sent to $tenantName. '
+            'Their account will remain active until they confirm YES.',
+          ),
+          duration: const Duration(seconds: 6),
         ),
       );
+      await _loadTenants();
+      debugPrint('TENANT DELETION REQUEST CREATED: $requestId');
     } catch (e) {
-      if (context.mounted) {
-        Navigator.of(context)
-            .popUntil((route) => route.isFirst || route.settings.name != null);
-      }
-
       if (!context.mounted) return;
-
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Failed to delete tenant: $e'),
+          content: Text('Could not send tenant verification request: $e'),
           backgroundColor: Colors.red,
         ),
       );
