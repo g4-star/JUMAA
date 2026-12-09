@@ -15,10 +15,7 @@ class BookingService {
     String message = '',
   }) async {
 
-
-
-
-final applicantName = fullName.trim();
+    final applicantName = fullName.trim();
     final applicantEmail = email.trim().toLowerCase();
     final applicantPhone = phone.trim();
     final additionalNotes = message.trim();
@@ -42,7 +39,9 @@ final applicantName = fullName.trim();
     if (unitId.trim().isEmpty) {
       throw Exception('Unit information is missing.');
     }
-final response = await _supabase.rpc(
+
+
+    final response = await _supabase.rpc(
       'create_booking_request',
       params: {
         'p_property_id': propertyId,
@@ -60,11 +59,14 @@ final response = await _supabase.rpc(
 
     final booking = Map<String, dynamic>.from(response);
 
-// Get the property name for the confirmation email.
+
+
+    // Get the property name for the confirmation email.
     String propertyName = 'the property';
 
     try {
-final propertyResponse = await _supabase
+
+      final propertyResponse = await _supabase
           .from('properties')
           .select('name')
           .eq('id', propertyId)
@@ -78,8 +80,10 @@ final propertyResponse = await _supabase
           propertyName = name;
         }
       }
-} catch (e) {
-// The booking already exists, so don't fail the booking
+
+    } catch (e) {
+
+      // The booking already exists, so don't fail the booking
       // merely because the property-name lookup failed.
     }
 
@@ -89,15 +93,17 @@ final propertyResponse = await _supabase
     // The booking has already been successfully stored.
     // Therefore an email failure must NOT delete or invalidate
     // the booking request.
-try {
+
+    try {
       await EmailService.sendBookingReceived(
         applicantEmail: applicantEmail,
         applicantName: applicantName,
         propertyName: propertyName,
       );
-} catch (e) {
 
-}
+    } catch (e) {
+
+    }
 
     return booking;
   }
