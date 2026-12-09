@@ -59,7 +59,7 @@ declare
 begin
   if v_caller is null then raise exception 'Authentication required'; end if;
   select lower(trim(role)) into v_role from public.profiles where id = v_caller;
-  if v_role <> 'landlord' then raise exception 'Only the assigned landlord can request tenant removal'; end if;
+  if coalesce(v_role, '') <> 'landlord' then raise exception 'Only the assigned landlord can request tenant removal'; end if;
 
   select * into v_tenant from public.tenants where id = p_tenant_id for update;
   if not found then raise exception 'Tenant was not found'; end if;
@@ -74,7 +74,7 @@ begin
   if not found then raise exception 'Tenant property was not found'; end if;
 
   if not (
-    v_property.landlord_id = v_caller
+    coalesce(v_property.landlord_id = v_caller, false)
     or exists (
       select 1 from public.landlords l
       where l.id = v_property.landlord_id and l.auth_user_id = v_caller
@@ -119,6 +119,7 @@ declare
   v_request public.tenant_account_deletion_requests%rowtype;
 begin
   if auth.uid() is null then raise exception 'Authentication required'; end if;
+  if p_approve is null then raise exception 'A YES or NO response is required'; end if;
 
   select * into v_request
   from public.tenant_account_deletion_requests
