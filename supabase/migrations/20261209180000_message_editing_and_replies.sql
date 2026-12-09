@@ -35,6 +35,8 @@ begin
   if not found
      or v_parent.conversation_id <> new.conversation_id
      or v_parent.deleted_for_everyone_at is not null
+     or (v_parent.sender_id = auth.uid() and v_parent.deleted_for_sender_at is not null)
+     or (v_parent.receiver_id = auth.uid() and v_parent.deleted_for_receiver_at is not null)
      or (v_parent.sender_id <> new.receiver_id and v_parent.receiver_id <> new.receiver_id)
      or (v_parent.sender_id <> new.sender_id and v_parent.receiver_id <> new.sender_id) then
     raise exception 'The message you are replying to is not in this conversation';
