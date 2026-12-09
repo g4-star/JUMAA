@@ -400,7 +400,7 @@ Deno.serve(async (req) => {
     // ----------------------------------------------------------
     const safeName = escapeHtml(body.full_name);
     const safeEmail = escapeHtml(email);
-    const safePhone = escapeHtml(phone);
+    const safePhone = escapeHtml('+' + phone);
     const safePassword = escapeHtml(temporaryPassword);
     const safeProperty = escapeHtml(
       body.property_name || 'Your assigned property',
