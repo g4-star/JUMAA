@@ -89,7 +89,11 @@ Deno.serve(async (req) => {
       // release the original Auth email for a later registration elsewhere.
       const { data: updatedTenant, error: tenantUpdateError } = await admin
         .from("tenants")
-        .update({ auth_user_id: null, account_status: "inactive" })
+        .update({
+          auth_user_id: null,
+          account_status: "inactive",
+          email: `closed+tenant-${tenant.id}@deleted.jumaa.invalid`,
+        })
         .eq("id", tenant.id)
         .eq("auth_user_id", caller.id)
         .select("id")
@@ -141,7 +145,11 @@ Deno.serve(async (req) => {
       }
       if (tenantUnlinked) {
         await admin.from("tenants")
-          .update({ auth_user_id: caller.id, account_status: tenant.account_status ?? "active" })
+          .update({
+            auth_user_id: caller.id,
+            account_status: tenant.account_status ?? "active",
+            email: tenant.email,
+          })
           .eq("id", tenant.id);
       }
       await admin.from("tenant_account_deletion_requests")
