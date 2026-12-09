@@ -48,8 +48,12 @@ class _LandlordMessagesPageState extends State<LandlordMessagesPage> {
       'currentUser=$_currentUserId',
     );
 
+    unawaited(_initializeInbox());
+  }
+
+  Future<void> _initializeInbox() async {
+    await _loadContacts();
     _subscribeToInboxUpdates();
-    _loadContacts();
   }
 
   @override
