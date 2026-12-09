@@ -116,14 +116,16 @@ class _ChatScreenState extends State<ChatScreen> {
     ) {
       if (!mounted) return;
 
-      final alreadyExists = _messages.any(
-        (existing) => existing.id == message.id,
-      );
-
-      if (alreadyExists) return;
-
       setState(() {
-        _messages.add(message);
+        final index = _messages.indexWhere(
+          (existing) => existing.id == message.id,
+        );
+        if (index < 0) {
+          _messages.add(message);
+        } else {
+          _messages[index] = message;
+        }
+        _messages.sort((a, b) => a.createdAt.compareTo(b.createdAt));
       });
 
       _scrollToBottom();
@@ -176,6 +178,58 @@ class _ChatScreenState extends State<ChatScreen> {
           _sending = false;
         });
       }
+    }
+  }
+
+  Future<void> _deleteMessage(Message message, String scope) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Delete message?'),
+        content: Text(
+          scope == 'for_everyone'
+              ? 'Delete this message for both people? This is available for 15 minutes after sending.'
+              : 'Remove this message from your view only?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      await _chatService.deleteMessage(messageId: message.id, scope: scope);
+      if (!mounted) return;
+      setState(() {
+        if (scope == 'for_me') {
+          _messages.removeWhere((item) => item.id == message.id);
+        } else {
+          final index = _messages.indexWhere((item) => item.id == message.id);
+          if (index >= 0) {
+            _messages[index] = Message(
+              id: message.id,
+              conversationId: message.conversationId,
+              senderId: message.senderId,
+              content: 'This message was deleted',
+              contentType: message.contentType,
+              createdAt: message.createdAt,
+              deletedForEveryone: true,
+            );
+          }
+        }
+      });
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not delete message: $e')),
+      );
     }
   }
 
@@ -338,12 +392,42 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             ),
             const SizedBox(height: 4),
-            Text(
-              _formatTime(message.createdAt),
-              style: TextStyle(
-                color: isMe ? Colors.white70 : Colors.grey.shade500,
-                fontSize: 10,
-              ),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  _formatTime(message.createdAt),
+                  style: TextStyle(
+                    color: isMe ? Colors.white70 : Colors.grey.shade500,
+                    fontSize: 10,
+                  ),
+                ),
+                if (!message.deletedForEveryone)
+                  PopupMenuButton<String>(
+                    tooltip: 'Message options',
+                    padding: EdgeInsets.zero,
+                    iconSize: 17,
+                    icon: Icon(
+                      Icons.more_horiz,
+                      color: isMe ? Colors.white70 : Colors.grey.shade500,
+                    ),
+                    onSelected: (scope) => _deleteMessage(message, scope),
+                    itemBuilder: (context) => [
+                      const PopupMenuItem(
+                        value: 'for_me',
+                        child: Text('Delete for me'),
+                      ),
+                      if (isMe &&
+                          DateTime.now().toUtc().difference(
+                                message.createdAt.toUtc(),
+                              ) <= const Duration(minutes: 15))
+                        const PopupMenuItem(
+                          value: 'for_everyone',
+                          child: Text('Delete for everyone'),
+                        ),
+                    ],
+                  ),
+              ],
             ),
           ],
         ),

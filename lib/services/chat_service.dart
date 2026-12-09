@@ -68,6 +68,7 @@ class ChatService {
         content: row['message'].toString(),
         contentType: 'text',
         createdAt: DateTime.parse(row['created_at'].toString()),
+        deletedForEveryone: row['deleted_for_everyone_at'] != null,
       );
     }).toList();
   }
@@ -117,26 +118,45 @@ class ChatService {
           table: 'messages',
           callback: (payload) {
             final row = payload.newRecord;
-
-            if (row['conversation_id'].toString() != conversationId) {
-              return;
-            }
-
-            controller.add(
-              Message(
-                id: row['id'].toString(),
-                conversationId: row['conversation_id'].toString(),
-                senderId: row['sender_id'].toString(),
-                content: row['message'].toString(),
-                contentType: 'text',
-                createdAt: DateTime.parse(row['created_at'].toString()),
-              ),
-            );
+            if (row['conversation_id'].toString() != conversationId) return;
+            controller.add(_messageFromDatabaseRow(row));
+          },
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.update,
+          schema: 'public',
+          table: 'messages',
+          callback: (payload) {
+            final row = payload.newRecord;
+            if (row['conversation_id'].toString() != conversationId) return;
+            controller.add(_messageFromDatabaseRow(row));
           },
         )
         .subscribe();
 
     return controller.stream;
+  }
+
+  Message _messageFromDatabaseRow(Map<String, dynamic> row) {
+    return Message(
+      id: row['id'].toString(),
+      conversationId: row['conversation_id'].toString(),
+      senderId: row['sender_id'].toString(),
+      content: row['message'].toString(),
+      contentType: 'text',
+      createdAt: DateTime.parse(row['created_at'].toString()),
+      deletedForEveryone: row['deleted_for_everyone_at'] != null,
+    );
+  }
+
+  Future<void> deleteMessage({
+    required String messageId,
+    required String scope,
+  }) async {
+    await supabase.rpc(
+      'delete_chat_message',
+      params: {'p_message_id': messageId, 'p_scope': scope},
+    );
   }
 
   // ============================================================

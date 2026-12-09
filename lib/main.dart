@@ -7286,6 +7286,7 @@ class _OwnerPaymentsPageState extends State<OwnerPaymentsPage> {
             created_at
           ''')
           .inFilter('property_id', propertyIds)
+          .eq('account_status', 'active')
           .order('created_at', ascending: false);
 
       final payments = List<Map<String, dynamic>>.from(paymentResponse);
@@ -12437,6 +12438,8 @@ class _SettingsPageState extends State<SettingsPage> {
   bool notificationsEnabled = true;
   bool _isApartmentOwner = false;
   String selectedLanguage = 'English';
+  List<Map<String, dynamic>> _pendingTenantDeletionRequests = [];
+  RealtimeChannel? _tenantDeletionChannel;
 
   String managerName = 'Apartment Manager';
   String managerRole = 'Administrator';
@@ -12494,6 +12497,41 @@ class _SettingsPageState extends State<SettingsPage> {
     super.initState();
     _loadTenantSettingsIdentity();
     _loadOwnerRole();
+    _loadTenantDeletionRequests();
+    _subscribeToTenantDeletionRequests();
+  }
+
+  void _subscribeToTenantDeletionRequests() {
+    final userId = Supabase.instance.client.auth.currentUser?.id;
+    if (userId == null || widget.tenantProfile == null) return;
+    _tenantDeletionChannel = Supabase.instance.client
+        .channel('tenant_deletion_requests_$userId')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.insert,
+          schema: 'public',
+          table: 'tenant_account_deletion_requests',
+          callback: (payload) {
+            final row = Map<String, dynamic>.from(payload.newRecord);
+            if (row['tenant_auth_user_id']?.toString() != userId ||
+                row['status']?.toString() != 'pending_tenant_confirmation') {
+              return;
+            }
+            unawaited(_loadTenantDeletionRequests());
+            if (mounted) {
+              unawaited(_reviewTenantDeletionRequest(row));
+            }
+          },
+        )
+        .subscribe();
+  }
+
+  @override
+  void dispose() {
+    final channel = _tenantDeletionChannel;
+    if (channel != null) {
+      unawaited(Supabase.instance.client.removeChannel(channel));
+    }
+    super.dispose();
   }
 
   Future<void> _loadOwnerRole() async {
@@ -12631,6 +12669,52 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ),
 
+          if (widget.tenantProfile != null) ...[
+            const SizedBox(height: 22),
+            _sectionTitle('Account & privacy'),
+            const SizedBox(height: 8),
+            if (_pendingTenantDeletionRequests.isNotEmpty)
+              Card(
+                color: Theme.of(context).colorScheme.errorContainer.withValues(alpha: 0.35),
+                child: Column(
+                  children: [
+                    for (final request in _pendingTenantDeletionRequests)
+                      ListTile(
+                        leading: const Icon(Icons.gpp_maybe_outlined, color: Colors.deepOrange),
+                        title: Text(
+                          request['status']?.toString() == 'pending_tenant_confirmation'
+                              ? 'Tenant removal verification'
+                              : 'Finish approved account removal',
+                          style: TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        subtitle: Text(
+                          request['status']?.toString() == 'pending_tenant_confirmation'
+                              ? 'Your landlord has requested to remove your tenant account. Tap to choose YES or NO.'
+                              : 'You already approved this request. Tap to retry account closure.',
+                        ),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () => _reviewTenantDeletionRequest(request),
+                      ),
+                  ],
+                ),
+              ),
+            Card(
+              elevation: 0,
+              child: ListTile(
+                leading: const Icon(Icons.person_remove_alt_1_outlined, color: Colors.red),
+                title: const Text(
+                  'Request account deletion',
+                  style: TextStyle(color: Colors.red, fontWeight: FontWeight.w600),
+                ),
+                subtitle: const Text(
+                  'Verify your password to request removal of your JUMAA tenant account.',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: _requestOwnTenantDeletion,
+              ),
+            ),
+          ],
+
           const SizedBox(height: 22),
           _sectionTitle('Support'),
           const SizedBox(height: 8),
@@ -12765,6 +12849,225 @@ class _SettingsPageState extends State<SettingsPage> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(message), behavior: SnackBarBehavior.floating),
     );
+  }
+
+  Future<void> _loadTenantDeletionRequests() async {
+    final userId = Supabase.instance.client.auth.currentUser?.id;
+    if (userId == null || widget.tenantProfile == null) return;
+    try {
+      final rows = await Supabase.instance.client
+          .from('tenant_account_deletion_requests')
+          .select('id, tenant_name, tenant_email, property_id, request_type, status, created_at, expires_at')
+          .eq('tenant_auth_user_id', userId)
+          .inFilter('status', ['pending_tenant_confirmation', 'approved', 'processing'])
+          .order('created_at', ascending: false);
+      if (!mounted) return;
+      setState(() {
+        _pendingTenantDeletionRequests =
+            rows.map((row) => Map<String, dynamic>.from(row)).toList();
+      });
+    } catch (e) {
+      debugPrint('TENANT DELETION REQUEST LOAD ERROR: $e');
+    }
+  }
+
+  Future<void> _reviewTenantDeletionRequest(
+    Map<String, dynamic> request,
+  ) async {
+    final requestId = request['id']?.toString() ?? '';
+    if (requestId.isEmpty) return;
+    var status = request['status']?.toString() ?? 'pending_tenant_confirmation';
+    bool approve = true;
+
+    if (status == 'pending_tenant_confirmation') {
+      final response = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Confirm tenant account removal'),
+          content: const Text(
+            'Your landlord has requested to remove your JUMAA tenant account. '
+            'If you choose YES, your login access will be disabled and your email '
+            'will become available for registration in another apartment. Your '
+            'rent and historical records will be retained. Choose NO to keep '
+            'your account active.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('NO — Keep my account'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: Colors.red),
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('YES — Remove my account'),
+            ),
+          ],
+        ),
+      );
+      if (response == null) return;
+      approve = response;
+    } else {
+      final retry = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Complete approved account removal?'),
+          content: const Text(
+            'You already approved this removal request, but the account closure '
+            'did not finish. You can retry it now.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Not now'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: Colors.red),
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('Retry removal'),
+            ),
+          ],
+        ),
+      );
+      if (retry != true) return;
+    }
+
+    try {
+      if (status == 'pending_tenant_confirmation') {
+        final result = await Supabase.instance.client.rpc(
+          'respond_tenant_deletion',
+          params: {'p_request_id': requestId, 'p_approve': approve},
+        );
+        if (result == 'expired') {
+          await _loadTenantDeletionRequests();
+          _showMessage('This request expired. Your account has not been deleted.');
+          return;
+        }
+        if (!approve) {
+          await _loadTenantDeletionRequests();
+          _showMessage('Request declined. Your account remains active.');
+          return;
+        }
+      }
+
+      final response = await Supabase.instance.client.functions.invoke(
+        'delete-tenant-account',
+        body: {'request_id': requestId},
+      );
+      if (response.data is Map && response.data['success'] == true) {
+        await Supabase.instance.client.auth.signOut();
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.remove('jumaa_logged_in');
+        await prefs.remove('jumaa_logged_in_email');
+        await prefs.remove('jumaa_logged_in_role');
+        if (!mounted) return;
+        Navigator.of(context).pushAndRemoveUntil(
+          MaterialPageRoute(builder: (_) => const JUMAAWelcomePage()),
+          (route) => false,
+        );
+      } else {
+        throw Exception(
+          response.data is Map
+              ? response.data['error']?.toString() ?? 'Account removal failed.'
+              : 'Account removal failed.',
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      _showMessage('Could not process the request: $e');
+      await _loadTenantDeletionRequests();
+    }
+  }
+
+  Future<void> _requestOwnTenantDeletion() async {
+    final user = Supabase.instance.client.auth.currentUser;
+    if (user == null) {
+      _showMessage('Your session has expired. Please sign in again.');
+      return;
+    }
+    final passwordController = TextEditingController();
+    final password = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Verify your identity'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'To request deletion of your tenant account, enter your current password. '
+              'Your account access will be disabled and your email released for future registration.',
+            ),
+            const SizedBox(height: 14),
+            TextField(
+              controller: passwordController,
+              obscureText: true,
+              autofocus: true,
+              decoration: const InputDecoration(
+                labelText: 'Current password',
+                prefixIcon: Icon(Icons.lock_outline),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(dialogContext, passwordController.text),
+            child: const Text('Verify and request deletion'),
+          ),
+        ],
+      ),
+    );
+    passwordController.dispose();
+    if (password == null || password.isEmpty) return;
+
+    try {
+      final client = Supabase.instance.client;
+      final loginIdentifier = (user.email ?? '').isNotEmpty
+          ? user.email!
+          : (user.phone ?? '');
+      if (loginIdentifier.isEmpty) {
+        throw Exception('This account has no email or phone login to verify.');
+      }
+      // Reuse JUMAA's normal email/phone authentication path for re-verification.
+      await _signInWithEmailOrPhone(loginIdentifier, password);
+
+      final requestId = await client.rpc(
+        'request_own_tenant_account_deletion',
+        params: {'p_reason': null},
+      );
+      final response = await client.functions.invoke(
+        'delete-tenant-account',
+        body: {'request_id': requestId.toString()},
+      );
+      if (response.data is Map && response.data['success'] == true) {
+        await client.auth.signOut();
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.remove('jumaa_logged_in');
+        await prefs.remove('jumaa_logged_in_email');
+        await prefs.remove('jumaa_logged_in_role');
+        if (!mounted) return;
+        Navigator.of(context).pushAndRemoveUntil(
+          MaterialPageRoute(builder: (_) => const JUMAAWelcomePage()),
+          (route) => false,
+        );
+      } else {
+        throw Exception(
+          response.data is Map
+              ? response.data['error']?.toString() ?? 'Account deletion failed.'
+              : 'Account deletion failed.',
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        _showMessage('Account deletion request failed: $e');
+        await _loadTenantDeletionRequests();
+      }
+    }
   }
 
   Future<void> _showProfileSettings() async {
@@ -19502,7 +19805,7 @@ class _ChatListScreenState extends State<ChatListScreen> {
   void _subscribeToInboxUpdates() {
     if (_currentUserId.isEmpty) return;
     _inboxChannel = OpenNestStore.supabase
-        .channel('jumaa_inbox_' + _currentUserId)
+        .channel('jumaa_inbox_$_currentUserId')
         .onPostgresChanges(
           event: PostgresChangeEvent.insert,
           schema: 'public',
@@ -20321,7 +20624,7 @@ class _TenantChatConversationScreenState
 
   void _subscribeToMessages() {
     _messageChannel = _supabase
-        .channel('jumaa_chat_' + widget.conversationId + '_' + widget.currentUserId)
+        .channel('jumaa_chat_${widget.conversationId}_${widget.currentUserId}')
         .onPostgresChanges(
           event: PostgresChangeEvent.insert,
           schema: 'public',
@@ -20393,7 +20696,7 @@ class _TenantChatConversationScreenState
           .from('messages')
           .select(
             'id, sender_id, receiver_id, conversation_id, message, status, '
-            'created_at, delivered_at, read_at',
+            'created_at, delivered_at, read_at, deleted_for_everyone_at',
           )
           .eq('conversation_id', widget.conversationId)
           .order('created_at', ascending: true);
@@ -20532,6 +20835,64 @@ class _TenantChatConversationScreenState
     }
   }
 
+  Future<void> _deleteTenantChatMessage(
+    Map<String, dynamic> message,
+    String scope,
+  ) async {
+    final messageId = message['id']?.toString() ?? '';
+    if (messageId.isEmpty) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Delete message?'),
+        content: Text(
+          scope == 'for_everyone'
+              ? 'Delete this message for both people? This can only be done within 15 minutes of sending.'
+              : 'Remove this message from your view only?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      await _supabase.rpc(
+        'delete_chat_message',
+        params: {'p_message_id': messageId, 'p_scope': scope},
+      );
+      if (!mounted) return;
+      if (scope == 'for_me') {
+        setState(() {
+          _messages.removeWhere((item) => item['id']?.toString() == messageId);
+        });
+      } else {
+        setState(() {
+          final index = _messages.indexWhere((item) => item['id']?.toString() == messageId);
+          if (index >= 0) {
+            _messages[index] = {
+              ..._messages[index],
+              'message': 'This message was deleted',
+              'deleted_for_everyone_at': DateTime.now().toUtc().toIso8601String(),
+            };
+          }
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not delete message: $e')),
+      );
+    }
+  }
+
   void _scrollToBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!_scrollController.hasClients) return;
@@ -20576,7 +20937,10 @@ class _TenantChatConversationScreenState
 
   Widget _buildBubble(Map<String, dynamic> message, bool isDark) {
     final isMine = message['sender_id']?.toString() == _currentUserId;
-    final text = message['message']?.toString() ?? '';
+    final wasDeleted = message['deleted_for_everyone_at'] != null;
+    final text = wasDeleted
+        ? 'This message was deleted'
+        : (message['message']?.toString() ?? '');
     final bubbleColor = isMine
         ? const Color(0xFF075E54)
         : (isDark ? const Color(0xFF263432) : Colors.white);
@@ -20632,6 +20996,32 @@ class _TenantChatConversationScreenState
                   const SizedBox(width: 7),
                   _buildStatus(message),
                 ],
+                if (!wasDeleted)
+                  PopupMenuButton<String>(
+                    tooltip: 'Message options',
+                    padding: EdgeInsets.zero,
+                    iconSize: 17,
+                    icon: Icon(
+                      Icons.more_horiz,
+                      color: isMine ? Colors.white70 : (isDark ? Colors.white54 : Colors.grey.shade600),
+                    ),
+                    onSelected: (scope) => _deleteTenantChatMessage(message, scope),
+                    itemBuilder: (context) => [
+                      const PopupMenuItem(
+                        value: 'for_me',
+                        child: Text('Delete for me'),
+                      ),
+                      if (isMine &&
+                          DateTime.tryParse(message['created_at']?.toString() ?? '') != null &&
+                          DateTime.now().toUtc().difference(
+                            DateTime.parse(message['created_at'].toString()).toUtc(),
+                          ) <= const Duration(minutes: 15))
+                        const PopupMenuItem(
+                          value: 'for_everyone',
+                          child: Text('Delete for everyone'),
+                        ),
+                    ],
+                  ),
               ],
             ),
           ],
