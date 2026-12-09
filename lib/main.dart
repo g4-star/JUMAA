@@ -31,7 +31,9 @@ import 'models/landlord.dart';
 import 'models/tenant.dart';
 import 'screens/admin/admin_dashboard.dart';
 import 'screens/landlord/landlord_dashboard.dart';
+import 'screens/tenant/tenant_rent_collection_page.dart';
 import 'screens/jumaa_owner/jumaa_owner_dashboard.dart';
+import 'screens/jumaa_owner/owner_rent_collection_page.dart';
 import 'services/booking_service.dart';
 import 'services/notification_service.dart';
 import 'services/jumaa_permission_service.dart';
@@ -66,7 +68,11 @@ Future<void> _signInWithEmailOrPhone(String identifier, String password) async {
   await supabase.auth.setSession(data['refresh_token'].toString());
 }
 
-// JUMAA EMAIL SERVICE
+bool _isValidKenyanMobileNumber(String value) {
+  final digits = value.replaceAll(RegExp(r'\D'), '');
+  return RegExp(r'^(?:254[17]\d{8}|0[17]\d{8}|[17]\d{8})$').hasMatch(digits);
+}
+
 // ============================================================
 
 class JumaaEmailService {
@@ -220,7 +226,13 @@ Future<void> _initializeFirebaseMessaging() async {
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+  // Push notifications are optional; a Firebase configuration problem must
+  // never prevent customers from opening JUMAA or accessing their accounts.
+  try {
+    await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+  } catch (e) {
+    debugPrint('Firebase initialization failed; push notifications unavailable: $e');
+  }
 
   await Supabase.initialize(
     url: 'https://pdezijwjfqyulkkuhoun.supabase.co',
@@ -335,6 +347,9 @@ class _ApartmentAppState extends State<ApartmentApp> {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       title: 'JUMAA',
+      routes: {
+        '/welcome': (_) => const JUMAAWelcomePage(),
+      },
       themeMode: _themeMode,
       theme: ThemeData(
         useMaterial3: true,
@@ -511,6 +526,7 @@ class _OpenNestAuthGateState extends State<OpenNestAuthGate> {
   String? _restoredRole;
 
   Map<String, dynamic>? _tenantProfile;
+  Landlord? _landlordProfile;
 
   @override
   void initState() {
@@ -531,6 +547,14 @@ class _OpenNestAuthGateState extends State<OpenNestAuthGate> {
 
   Future<void> _checkLogin() async {
     try {
+      // Clear plaintext landlord passwords saved by older app versions.
+      final legacyPrefs = await SharedPreferences.getInstance();
+      final legacyLandlordCount =
+          legacyPrefs.getInt('landlord_count') ?? 0;
+      for (var i = 0; i < legacyLandlordCount; i++) {
+        await legacyPrefs.remove('landlord_${i}_password');
+      }
+
       // ----------------------------------------------------------
       // CHECK FIRST-LAUNCH PERMISSIONS BEFORE AUTHENTICATION
       // ----------------------------------------------------------
@@ -568,38 +592,30 @@ class _OpenNestAuthGateState extends State<OpenNestAuthGate> {
       // ----------------------------------------------------------
       // DETERMINE ACCOUNT ROLE
       // ----------------------------------------------------------
-      String? role = user.userMetadata?['role']
-          ?.toString()
-          .toLowerCase()
-          .trim();
+      // The database profile is the authority for role and account status.
+      // Auth user metadata is user-editable and must never grant a role.
+      final profile = await OpenNestStore.supabase
+          .from('profiles')
+          .select('role,account_status,suspension_reason')
+          .eq('id', user.id)
+          .maybeSingle();
 
-      String accountStatus = 'active';
-      String suspensionReason = '';
-
-      try {
-        final profile = await OpenNestStore.supabase
-            .from('profiles')
-            .select('role,account_status,suspension_reason')
-            .eq('id', user.id)
-            .maybeSingle();
-
-        if (profile != null) {
-          final profileRole = profile['role']?.toString().toLowerCase().trim();
-
-          if (profileRole != null && profileRole.isNotEmpty) {
-            role = profileRole;
-          }
-
-          accountStatus =
-              profile['account_status']?.toString().toLowerCase().trim() ??
-              'active';
-
-          suspensionReason =
-              profile['suspension_reason']?.toString().trim() ?? '';
+      final role = profile?['role']?.toString().toLowerCase().trim();
+      if (role == null || role.isEmpty) {
+        await OpenNestStore.supabase.auth.signOut();
+        if (mounted) {
+          setState(() {
+            _loggedIn = false;
+            _loading = false;
+          });
         }
-      } catch (e) {
-        // Profile loading failure is handled by the default account state.
+        return;
       }
+
+      final accountStatus =
+          profile?['account_status']?.toString().toLowerCase().trim() ?? 'active';
+      final suspensionReason =
+          profile?['suspension_reason']?.toString().trim() ?? '';
 
       // ----------------------------------------------------------
       // BLOCK SUSPENDED ACCOUNTS WITH EXISTING SESSIONS.
@@ -665,6 +681,7 @@ class _OpenNestAuthGateState extends State<OpenNestAuthGate> {
         final landlord = await OpenNestStore.loadLandlordProfile();
 
         if (landlord != null && mounted) {
+          _landlordProfile = landlord;
           await _preparePermissionPage();
 
           if (!mounted) return;
@@ -699,7 +716,7 @@ class _OpenNestAuthGateState extends State<OpenNestAuthGate> {
       // ----------------------------------------------------------
       // VALIDATE PROPERTY OWNER SESSION
       // ----------------------------------------------------------
-      if (role == 'owner' || role == null || role.isEmpty) {
+      if (role == 'owner') {
         await OpenNestStore.loadOwners();
 
         if (mounted) {
@@ -734,6 +751,8 @@ class _OpenNestAuthGateState extends State<OpenNestAuthGate> {
         });
       }
     } catch (e) {
+      debugPrint('AUTH RESTORE: could not validate the saved session: $e');
+      await OpenNestStore.supabase.auth.signOut();
       if (mounted) {
         setState(() {
           _loggedIn = false;
@@ -773,7 +792,36 @@ class _OpenNestAuthGateState extends State<OpenNestAuthGate> {
       // Supabase keeps the authentication session alive until
       // the user explicitly signs out.
       if (_tenantProfile != null) {
+        if (_tenantProfile!['must_reset_password'] == true) {
+          return TenantResetPasswordPage(tenantProfile: _tenantProfile!);
+        }
         return TenantDashboardPage(tenantProfile: _tenantProfile!);
+      }
+
+      // Landlord accounts created by an owner must complete their
+      // first-login password change before any dashboard is accessible.
+      if (_landlordProfile != null) {
+        if (_landlordProfile!.mustResetPassword) {
+          return LandlordResetPasswordPage(landlord: _landlordProfile!);
+        }
+        return LandlordDashboardPage(
+          landlord: _landlordProfile!,
+          isDarkMode: Theme.of(context).brightness == Brightness.dark,
+          onDarkModeChanged: (enabled) {
+            final state = context.findAncestorStateOfType<_ApartmentAppState>();
+            state?._setDarkMode(enabled);
+          },
+          onLogout: () async {
+            await OpenNestStore.supabase.auth.signOut();
+            if (!mounted) return;
+            setState(() {
+              _loggedIn = false;
+              _landlordProfile = null;
+              _tenantProfile = null;
+              _restoredRole = null;
+            });
+          },
+        );
       }
 
       // Restore the JUMAA platform owner directly to the
@@ -988,63 +1036,79 @@ class _DashboardPageState extends State<DashboardPage> {
       );
     }
 
-    return Scaffold(
+    return PopScope<Object?>(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) return;
+        if (currentIndex != 0) {
+          _selectPage(0);
+        } else {
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(
+              const SnackBar(content: Text('You are already on your JUMAA home dashboard.')),
+            );
+        }
+      },
+      child: Scaffold(
       body: IndexedStack(index: currentIndex, children: pages),
       bottomNavigationBar: NavigationBarTheme(
         data: const NavigationBarThemeData(
-          height: 42,
+          height: 64,
           labelTextStyle: WidgetStatePropertyAll(
-            TextStyle(fontSize: 6, height: 0.8),
+            TextStyle(fontSize: 10, height: 1.0),
           ),
-          iconTheme: WidgetStatePropertyAll(IconThemeData(size: 11)),
+          iconTheme: WidgetStatePropertyAll(IconThemeData(size: 20)),
         ),
         child: NavigationBar(
-          height: 42,
+          height: 64,
+          labelBehavior: NavigationDestinationLabelBehavior.onlyShowSelected,
           selectedIndex: currentIndex,
           onDestinationSelected: _selectPage,
           destinations: const [
             NavigationDestination(
-              icon: Icon(Icons.dashboard_outlined, size: 11),
-              selectedIcon: Icon(Icons.dashboard, size: 11),
+              icon: Icon(Icons.dashboard_outlined, size: 20),
+              selectedIcon: Icon(Icons.dashboard, size: 20),
               label: 'Dashboard',
             ),
             NavigationDestination(
-              icon: Icon(Icons.apartment_outlined, size: 11),
-              selectedIcon: Icon(Icons.apartment, size: 11),
+              icon: Icon(Icons.apartment_outlined, size: 20),
+              selectedIcon: Icon(Icons.apartment, size: 20),
               label: 'Apartments',
             ),
             NavigationDestination(
-              icon: Icon(Icons.badge_outlined, size: 11),
-              selectedIcon: Icon(Icons.badge, size: 11),
+              icon: Icon(Icons.badge_outlined, size: 20),
+              selectedIcon: Icon(Icons.badge, size: 20),
               label: 'Landlords',
             ),
             NavigationDestination(
-              icon: Icon(Icons.people_outline, size: 11),
-              selectedIcon: Icon(Icons.people, size: 11),
+              icon: Icon(Icons.people_outline, size: 20),
+              selectedIcon: Icon(Icons.people, size: 20),
               label: 'Tenants',
             ),
             NavigationDestination(
-              icon: Icon(Icons.chat_bubble_outline, size: 11),
-              selectedIcon: Icon(Icons.chat_bubble, size: 11),
+              icon: Icon(Icons.chat_bubble_outline, size: 20),
+              selectedIcon: Icon(Icons.chat_bubble, size: 20),
               label: 'Messages',
             ),
             NavigationDestination(
-              icon: Icon(Icons.payments_outlined, size: 11),
-              selectedIcon: Icon(Icons.payments, size: 11),
+              icon: Icon(Icons.payments_outlined, size: 20),
+              selectedIcon: Icon(Icons.payments, size: 20),
               label: 'Payments',
             ),
             NavigationDestination(
-              icon: Icon(Icons.workspace_premium_outlined, size: 11),
-              selectedIcon: Icon(Icons.workspace_premium, size: 11),
+              icon: Icon(Icons.workspace_premium_outlined, size: 20),
+              selectedIcon: Icon(Icons.workspace_premium, size: 20),
               label: 'Subscriptions',
             ),
             NavigationDestination(
-              icon: Icon(Icons.settings_outlined, size: 11),
-              selectedIcon: Icon(Icons.settings, size: 11),
+              icon: Icon(Icons.settings_outlined, size: 20),
+              selectedIcon: Icon(Icons.settings, size: 20),
               label: 'Settings',
             ),
           ],
         ),
+      ),
       ),
     );
   }
@@ -1114,17 +1178,17 @@ class _SubscriptionsPlaceholderPageState
           break;
         }
       }
-      property ??= properties.first;
+      final selectedProperty = property ?? properties.first;
 
       var response = await OpenNestStore.supabase
           .from('subscriptions')
           .select()
           .eq('owner_id', user.id)
-          .eq('property_id', property.id)
+          .eq('property_id', selectedProperty.id)
           .maybeSingle();
 
       if (response == null) {
-        throw Exception('No subscription exists for ${property.name}.');
+        throw Exception('No subscription exists for ${selectedProperty.name}.');
       }
 
       // Apply complete months already funded by verified property credit
@@ -1137,7 +1201,7 @@ class _SubscriptionsPlaceholderPageState
           .from('subscriptions')
           .select()
           .eq('owner_id', user.id)
-          .eq('property_id', property.id)
+          .eq('property_id', selectedProperty.id)
           .maybeSingle();
 
       if (response == null) {
@@ -1148,7 +1212,7 @@ class _SubscriptionsPlaceholderPageState
           .from('subscription_payments')
           .select()
           .eq('owner_id', user.id)
-          .eq('property_id', property.id)
+          .eq('property_id', selectedProperty.id)
           .order('created_at', ascending: false)
           .limit(20);
 
@@ -5158,8 +5222,9 @@ class _PublicPropertyDetailsPageState extends State<PublicPropertyDetailsPage> {
                     child: FilledButton.icon(
                       onPressed: () async {
                         final mapsUrl = Uri.parse(
-                          'https://www.google.com/maps/search/?api=1'
-                          '&query=${Uri.encodeComponent(areaLabel)}',
+                          'https://www.google.com/maps/dir/?api=1'
+                          '&destination=${Uri.encodeComponent(areaLabel)}'
+                          '&travelmode=driving',
                         );
 
                         final launched = await launchUrl(
@@ -7260,6 +7325,7 @@ class _OwnerPaymentsPageState extends State<OwnerPaymentsPage> {
             created_at
           ''')
           .inFilter('property_id', propertyIds)
+          .eq('account_status', 'active')
           .order('created_at', ascending: false);
 
       final payments = List<Map<String, dynamic>>.from(paymentResponse);
@@ -7342,6 +7408,14 @@ class _OwnerPaymentsPageState extends State<OwnerPaymentsPage> {
           style: TextStyle(fontWeight: FontWeight.bold),
         ),
         actions: [
+          IconButton(
+            tooltip: 'Rent accounting',
+            icon: const Icon(Icons.home_work_outlined),
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const OwnerRentCollectionPage()),
+            ),
+          ),
           IconButton(
             tooltip: 'Refresh',
             icon: const Icon(Icons.refresh),
@@ -8483,6 +8557,9 @@ class OpenNestStore {
     owners.clear();
 
     for (int i = 0; i < count; i++) {
+      // Remove passwords saved by older JUMAA versions. Owner authentication
+      // is handled exclusively by Supabase Auth.
+      await prefs.remove('owner_${i}_password');
       final email = prefs.getString('owner_${i}_email');
 
       if (email == null || email.isEmpty) {
@@ -8497,7 +8574,6 @@ class OpenNestStore {
           fullName: prefs.getString('owner_${i}_fullName') ?? '',
           email: email,
           phone: prefs.getString('owner_${i}_phone') ?? '',
-          password: prefs.getString('owner_${i}_password') ?? '',
           propertyName: prefs.getString('owner_${i}_propertyName') ?? '',
           location: prefs.getString('owner_${i}_location') ?? '',
           units: prefs.getString('owner_${i}_units') ?? '',
@@ -8515,11 +8591,12 @@ class OpenNestStore {
     for (int i = 0; i < owners.length; i++) {
       final owner = owners[i];
 
+      // Clear any plaintext password left by earlier app versions.
+      await prefs.remove('owner_${i}_password');
       await prefs.setString('owner_${i}_id', owner.id);
       await prefs.setString('owner_${i}_fullName', owner.fullName);
       await prefs.setString('owner_${i}_email', owner.email);
       await prefs.setString('owner_${i}_phone', owner.phone);
-      await prefs.setString('owner_${i}_password', owner.password);
       await prefs.setString('owner_${i}_propertyName', owner.propertyName);
       await prefs.setString('owner_${i}_location', owner.location);
       await prefs.setString('owner_${i}_units', owner.units);
@@ -8663,10 +8740,8 @@ class OpenNestStore {
       await prefs.setString('landlord_${i}_fullName', landlord.fullName);
       await prefs.setString('landlord_${i}_email', landlord.email);
       await prefs.setString('landlord_${i}_phone', landlord.phone);
-      await prefs.setString(
-        'landlord_${i}_password',
-        landlord.temporaryPassword,
-      );
+      // Do not persist temporary or permanent passwords on the device.
+      await prefs.remove('landlord_${i}_password');
       await prefs.setBool(
         'landlord_${i}_mustReset',
         landlord.mustResetPassword,
@@ -8740,6 +8815,19 @@ class OpenNestStore {
         return null;
       }
 
+      // The profiles table is authoritative for the mandatory first-login
+      // password reset. Fail closed if its status cannot be read.
+      final authProfile = await supabase
+          .from('profiles')
+          .select('role,must_reset_password')
+          .eq('id', user.id)
+          .maybeSingle();
+
+      if (authProfile == null ||
+          authProfile['role']?.toString().toLowerCase() != 'landlord') {
+        throw Exception('Landlord authentication profile could not be verified.');
+      }
+
       final propertyRow = await supabase
           .from('properties')
           .select('id, name')
@@ -8752,7 +8840,7 @@ class OpenNestStore {
         email: landlordRow['email']?.toString() ?? user.email ?? '',
         phone: landlordRow['phone']?.toString() ?? '',
         temporaryPassword: '',
-        mustResetPassword: false,
+        mustResetPassword: authProfile['must_reset_password'] == true,
         propertyName: propertyRow?['name']?.toString() ?? '',
         propertyId: propertyRow?['id']?.toString() ?? '',
       );
@@ -8819,6 +8907,28 @@ class OpenNestStore {
       }
 
       final profile = Map<String, dynamic>.from(tenantRow);
+
+      // Tenant invitations require a password change before dashboard access.
+      // Fail closed if the profile flag cannot be verified.
+      var mustResetPassword = true;
+      try {
+        final authProfile = await supabase
+            .from('profiles')
+            .select('must_reset_password')
+            .eq('id', user.id)
+            .maybeSingle();
+
+        if (authProfile == null) {
+          throw Exception('Tenant authentication profile was not found.');
+        }
+        mustResetPassword = authProfile['must_reset_password'] == true;
+      } catch (_) {
+        debugPrint(
+          'TENANT PASSWORD STATUS: could not verify reset requirement; '
+          'requiring a password change.',
+        );
+      }
+      profile['must_reset_password'] = mustResetPassword;
 
       final propertyId = tenantRow['property_id']?.toString().trim() ?? '';
       final unitId = tenantRow['unit_id']?.toString().trim() ?? '';
@@ -8912,6 +9022,177 @@ class OpenNestStore {
       mustResetPassword: false,
       propertyName: propertyRow?['name']?.toString() ?? '',
       propertyId: propertyRow?['id']?.toString() ?? '',
+    );
+  }
+}
+
+// ============================================================
+// TENANT FIRST-LOGIN PASSWORD CHANGE
+// ============================================================
+
+class TenantResetPasswordPage extends StatefulWidget {
+  final Map<String, dynamic> tenantProfile;
+
+  const TenantResetPasswordPage({super.key, required this.tenantProfile});
+
+  @override
+  State<TenantResetPasswordPage> createState() =>
+      _TenantResetPasswordPageState();
+}
+
+class _TenantResetPasswordPageState extends State<TenantResetPasswordPage> {
+  final _passwordController = TextEditingController();
+  final _confirmController = TextEditingController();
+  bool _obscurePassword = true;
+  bool _obscureConfirm = true;
+  bool _saving = false;
+
+  Future<void> _savePassword() async {
+    final password = _passwordController.text;
+    final confirmation = _confirmController.text;
+
+    if (password.length < 8) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Your new password must be at least 8 characters.'),
+        ),
+      );
+      return;
+    }
+
+    if (password != confirmation) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('The passwords do not match.')),
+      );
+      return;
+    }
+
+    setState(() => _saving = true);
+    try {
+      final response = await OpenNestStore.supabase.functions.invoke(
+        'update-tenant-password',
+        body: {'new_password': password},
+      );
+      final data = response.data;
+      if (data is! Map || data['success'] != true) {
+        throw Exception(
+          data is Map && data['error'] != null
+              ? data['error'].toString()
+              : 'Could not update your password.',
+        );
+      }
+
+      widget.tenantProfile['must_reset_password'] = false;
+      if (!mounted) return;
+
+      Navigator.pushAndRemoveUntil(
+        context,
+        MaterialPageRoute(
+          builder: (_) => TenantDashboardPage(
+            tenantProfile: widget.tenantProfile,
+          ),
+        ),
+        (route) => false,
+      );
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _saving = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            error.toString().replaceFirst('Exception: ', ''),
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _passwordController.dispose();
+    _confirmController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final name = widget.tenantProfile['full_name']?.toString() ?? 'Tenant';
+    return Scaffold(
+      appBar: AppBar(
+        automaticallyImplyLeading: false,
+        title: const Text('Create New Password'),
+      ),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(24),
+          children: [
+            const SizedBox(height: 24),
+            const Icon(Icons.lock_reset_rounded, size: 72),
+            const SizedBox(height: 20),
+            const Text(
+              'Secure your account',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              'Welcome $name. Your temporary password is for first-time '
+              'access only. Create a new password to continue to JUMAA.',
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 30),
+            TextField(
+              controller: _passwordController,
+              obscureText: _obscurePassword,
+              decoration: InputDecoration(
+                labelText: 'New password',
+                border: const OutlineInputBorder(),
+                suffixIcon: IconButton(
+                  onPressed: () => setState(
+                    () => _obscurePassword = !_obscurePassword,
+                  ),
+                  icon: Icon(
+                    _obscurePassword
+                        ? Icons.visibility_outlined
+                        : Icons.visibility_off_outlined,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              controller: _confirmController,
+              obscureText: _obscureConfirm,
+              decoration: InputDecoration(
+                labelText: 'Confirm new password',
+                border: const OutlineInputBorder(),
+                suffixIcon: IconButton(
+                  onPressed: () => setState(
+                    () => _obscureConfirm = !_obscureConfirm,
+                  ),
+                  icon: Icon(
+                    _obscureConfirm
+                        ? Icons.visibility_outlined
+                        : Icons.visibility_off_outlined,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 24),
+            FilledButton(
+              onPressed: _saving ? null : _savePassword,
+              child: _saving
+                  ? const SizedBox(
+                      height: 20,
+                      width: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Text('SAVE NEW PASSWORD'),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -9050,7 +9331,7 @@ class _TenantDashboardPageState extends State<TenantDashboardPage> {
     ),
     const TenantAnnouncementsPage(),
     TenantNotificationsPage(tenantProfile: widget.tenantProfile),
-    PaymentsPage(tenantProfile: widget.tenantProfile),
+    TenantRentCollectionPage(tenantProfile: widget.tenantProfile),
     SettingsPage(
       isDarkMode: Theme.of(context).brightness == Brightness.dark,
       onDarkModeChanged: (enabled) {
@@ -9619,7 +9900,7 @@ class _TenantDashboardPageState extends State<TenantDashboardPage> {
       ),
       const TenantAnnouncementsPage(),
       TenantNotificationsPage(tenantProfile: widget.tenantProfile),
-      PaymentsPage(tenantProfile: widget.tenantProfile),
+      TenantRentCollectionPage(tenantProfile: widget.tenantProfile),
       SettingsPage(
         isDarkMode: Theme.of(context).brightness == Brightness.dark,
         onDarkModeChanged: (enabled) {
@@ -9632,7 +9913,21 @@ class _TenantDashboardPageState extends State<TenantDashboardPage> {
       ),
     ];
 
-    return Scaffold(
+    return PopScope<Object?>(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) return;
+        if (currentIndex != 0) {
+          setState(() => currentIndex = 0);
+        } else {
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(
+              const SnackBar(content: Text('You are already on your home dashboard.')),
+            );
+        }
+      },
+      child: Scaffold(
       body: IndexedStack(index: currentIndex, children: pages),
       bottomNavigationBar: NavigationBarTheme(
         data: const NavigationBarThemeData(
@@ -9678,6 +9973,7 @@ class _TenantDashboardPageState extends State<TenantDashboardPage> {
             ),
           ],
         ),
+      ),
       ),
     );
   }
@@ -11214,6 +11510,7 @@ class _LandlordLoginPageState extends State<LandlordLoginPage> {
         ),
       );
     } on AuthException catch (e) {
+      await OpenNestStore.supabase.auth.signOut();
       if (!mounted) return;
 
       setState(() {
@@ -11229,6 +11526,7 @@ class _LandlordLoginPageState extends State<LandlordLoginPage> {
         ),
       );
     } catch (e) {
+      await OpenNestStore.supabase.auth.signOut();
       if (!mounted) return;
 
       setState(() {
@@ -11433,7 +11731,7 @@ class _LandlordResetPasswordPageState extends State<LandlordResetPasswordPage> {
         );
       }
 
-      widget.landlord.temporaryPassword = password;
+      widget.landlord.temporaryPassword = '';
       widget.landlord.mustResetPassword = false;
 
       await OpenNestStore.saveLandlords();
@@ -12386,6 +12684,8 @@ class _SettingsPageState extends State<SettingsPage> {
   bool notificationsEnabled = true;
   bool _isApartmentOwner = false;
   String selectedLanguage = 'English';
+  List<Map<String, dynamic>> _pendingTenantDeletionRequests = [];
+  RealtimeChannel? _tenantDeletionChannel;
 
   String managerName = 'Apartment Manager';
   String managerRole = 'Administrator';
@@ -12443,6 +12743,41 @@ class _SettingsPageState extends State<SettingsPage> {
     super.initState();
     _loadTenantSettingsIdentity();
     _loadOwnerRole();
+    _loadTenantDeletionRequests();
+    _subscribeToTenantDeletionRequests();
+  }
+
+  void _subscribeToTenantDeletionRequests() {
+    final userId = Supabase.instance.client.auth.currentUser?.id;
+    if (userId == null || widget.tenantProfile == null) return;
+    _tenantDeletionChannel = Supabase.instance.client
+        .channel('tenant_deletion_requests_$userId')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.insert,
+          schema: 'public',
+          table: 'tenant_account_deletion_requests',
+          callback: (payload) {
+            final row = Map<String, dynamic>.from(payload.newRecord);
+            if (row['tenant_auth_user_id']?.toString() != userId ||
+                row['status']?.toString() != 'pending_tenant_confirmation') {
+              return;
+            }
+            unawaited(_loadTenantDeletionRequests());
+            if (mounted) {
+              unawaited(_reviewTenantDeletionRequest(row));
+            }
+          },
+        )
+        .subscribe();
+  }
+
+  @override
+  void dispose() {
+    final channel = _tenantDeletionChannel;
+    if (channel != null) {
+      unawaited(Supabase.instance.client.removeChannel(channel));
+    }
+    super.dispose();
   }
 
   Future<void> _loadOwnerRole() async {
@@ -12580,6 +12915,52 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ),
 
+          if (widget.tenantProfile != null) ...[
+            const SizedBox(height: 22),
+            _sectionTitle('Account & privacy'),
+            const SizedBox(height: 8),
+            if (_pendingTenantDeletionRequests.isNotEmpty)
+              Card(
+                color: Theme.of(context).colorScheme.errorContainer.withValues(alpha: 0.35),
+                child: Column(
+                  children: [
+                    for (final request in _pendingTenantDeletionRequests)
+                      ListTile(
+                        leading: const Icon(Icons.gpp_maybe_outlined, color: Colors.deepOrange),
+                        title: Text(
+                          request['status']?.toString() == 'pending_tenant_confirmation'
+                              ? 'Tenant removal verification'
+                              : 'Finish approved account removal',
+                          style: TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        subtitle: Text(
+                          request['status']?.toString() == 'pending_tenant_confirmation'
+                              ? 'Your landlord has requested to remove your tenant account. Tap to choose YES or NO.'
+                              : 'You already approved this request. Tap to retry account closure.',
+                        ),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () => _reviewTenantDeletionRequest(request),
+                      ),
+                  ],
+                ),
+              ),
+            Card(
+              elevation: 0,
+              child: ListTile(
+                leading: const Icon(Icons.person_remove_alt_1_outlined, color: Colors.red),
+                title: const Text(
+                  'Request account deletion',
+                  style: TextStyle(color: Colors.red, fontWeight: FontWeight.w600),
+                ),
+                subtitle: const Text(
+                  'Verify your password to request removal of your JUMAA tenant account.',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: _requestOwnTenantDeletion,
+              ),
+            ),
+          ],
+
           const SizedBox(height: 22),
           _sectionTitle('Support'),
           const SizedBox(height: 8),
@@ -12714,6 +13095,225 @@ class _SettingsPageState extends State<SettingsPage> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(message), behavior: SnackBarBehavior.floating),
     );
+  }
+
+  Future<void> _loadTenantDeletionRequests() async {
+    final userId = Supabase.instance.client.auth.currentUser?.id;
+    if (userId == null || widget.tenantProfile == null) return;
+    try {
+      final rows = await Supabase.instance.client
+          .from('tenant_account_deletion_requests')
+          .select('id, tenant_name, tenant_email, property_id, request_type, status, created_at, expires_at')
+          .eq('tenant_auth_user_id', userId)
+          .inFilter('status', ['pending_tenant_confirmation', 'approved', 'processing'])
+          .order('created_at', ascending: false);
+      if (!mounted) return;
+      setState(() {
+        _pendingTenantDeletionRequests =
+            rows.map((row) => Map<String, dynamic>.from(row)).toList();
+      });
+    } catch (e) {
+      debugPrint('TENANT DELETION REQUEST LOAD ERROR: $e');
+    }
+  }
+
+  Future<void> _reviewTenantDeletionRequest(
+    Map<String, dynamic> request,
+  ) async {
+    final requestId = request['id']?.toString() ?? '';
+    if (requestId.isEmpty) return;
+    var status = request['status']?.toString() ?? 'pending_tenant_confirmation';
+    bool approve = true;
+
+    if (status == 'pending_tenant_confirmation') {
+      final response = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Confirm tenant account removal'),
+          content: const Text(
+            'Your landlord has requested to remove your JUMAA tenant account. '
+            'If you choose YES, your login access will be disabled and your email '
+            'will become available for registration in another apartment. Your '
+            'rent and historical records will be retained. Choose NO to keep '
+            'your account active.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('NO — Keep my account'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: Colors.red),
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('YES — Remove my account'),
+            ),
+          ],
+        ),
+      );
+      if (response == null) return;
+      approve = response;
+    } else {
+      final retry = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Complete approved account removal?'),
+          content: const Text(
+            'You already approved this removal request, but the account closure '
+            'did not finish. You can retry it now.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Not now'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: Colors.red),
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('Retry removal'),
+            ),
+          ],
+        ),
+      );
+      if (retry != true) return;
+    }
+
+    try {
+      if (status == 'pending_tenant_confirmation') {
+        final result = await Supabase.instance.client.rpc(
+          'respond_tenant_deletion',
+          params: {'p_request_id': requestId, 'p_approve': approve},
+        );
+        if (result == 'expired') {
+          await _loadTenantDeletionRequests();
+          _showMessage('This request expired. Your account has not been deleted.');
+          return;
+        }
+        if (!approve) {
+          await _loadTenantDeletionRequests();
+          _showMessage('Request declined. Your account remains active.');
+          return;
+        }
+      }
+
+      final response = await Supabase.instance.client.functions.invoke(
+        'delete-tenant-account',
+        body: {'request_id': requestId},
+      );
+      if (response.data is Map && response.data['success'] == true) {
+        await Supabase.instance.client.auth.signOut();
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.remove('jumaa_logged_in');
+        await prefs.remove('jumaa_logged_in_email');
+        await prefs.remove('jumaa_logged_in_role');
+        if (!mounted) return;
+        Navigator.of(context).pushAndRemoveUntil(
+          MaterialPageRoute(builder: (_) => const JUMAAWelcomePage()),
+          (route) => false,
+        );
+      } else {
+        throw Exception(
+          response.data is Map
+              ? response.data['error']?.toString() ?? 'Account removal failed.'
+              : 'Account removal failed.',
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      _showMessage('Could not process the request: $e');
+      await _loadTenantDeletionRequests();
+    }
+  }
+
+  Future<void> _requestOwnTenantDeletion() async {
+    final user = Supabase.instance.client.auth.currentUser;
+    if (user == null) {
+      _showMessage('Your session has expired. Please sign in again.');
+      return;
+    }
+    final passwordController = TextEditingController();
+    final password = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Verify your identity'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'To request deletion of your tenant account, enter your current password. '
+              'Your account access will be disabled and your email released for future registration.',
+            ),
+            const SizedBox(height: 14),
+            TextField(
+              controller: passwordController,
+              obscureText: true,
+              autofocus: true,
+              decoration: const InputDecoration(
+                labelText: 'Current password',
+                prefixIcon: Icon(Icons.lock_outline),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(dialogContext, passwordController.text),
+            child: const Text('Verify and request deletion'),
+          ),
+        ],
+      ),
+    );
+    passwordController.dispose();
+    if (password == null || password.isEmpty) return;
+
+    try {
+      final client = Supabase.instance.client;
+      final loginIdentifier = (user.email ?? '').isNotEmpty
+          ? user.email!
+          : (user.phone ?? '');
+      if (loginIdentifier.isEmpty) {
+        throw Exception('This account has no email or phone login to verify.');
+      }
+      // Reuse JUMAA's normal email/phone authentication path for re-verification.
+      await _signInWithEmailOrPhone(loginIdentifier, password);
+
+      final requestId = await client.rpc(
+        'request_own_tenant_account_deletion',
+        params: {'p_reason': null},
+      );
+      final response = await client.functions.invoke(
+        'delete-tenant-account',
+        body: {'request_id': requestId.toString()},
+      );
+      if (response.data is Map && response.data['success'] == true) {
+        await client.auth.signOut();
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.remove('jumaa_logged_in');
+        await prefs.remove('jumaa_logged_in_email');
+        await prefs.remove('jumaa_logged_in_role');
+        if (!mounted) return;
+        Navigator.of(context).pushAndRemoveUntil(
+          MaterialPageRoute(builder: (_) => const JUMAAWelcomePage()),
+          (route) => false,
+        );
+      } else {
+        throw Exception(
+          response.data is Map
+              ? response.data['error']?.toString() ?? 'Account deletion failed.'
+              : 'Account deletion failed.',
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        _showMessage('Account deletion request failed: $e');
+        await _loadTenantDeletionRequests();
+      }
+    }
   }
 
   Future<void> _showProfileSettings() async {
@@ -14488,6 +15088,9 @@ class _RegisterApartmentPageState extends State<RegisterApartmentPage> {
   String? _selectedCounty;
   String? _selectedSubcounty;
   String? _selectedArea;
+  double? _latitude;
+  double? _longitude;
+  bool _isGettingLocation = false;
 
   static const Map<String, Map<String, List<String>>> _kenyaLocations = {
     'Baringo': {
@@ -14914,6 +15517,67 @@ class _RegisterApartmentPageState extends State<RegisterApartmentPage> {
     return _kenyaLocations[_selectedCounty!]![_selectedSubcounty!] ?? [];
   }
 
+  Future<void> _capturePropertyLocation() async {
+    if (_isGettingLocation) return;
+    setState(() => _isGettingLocation = true);
+
+    try {
+      if (!await Geolocator.isLocationServiceEnabled()) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Turn on GPS/location services and try again.')),
+        );
+        return;
+      }
+
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await JumaaPermissionService.instance.requestLocation();
+      }
+
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              permission == LocationPermission.deniedForever
+                  ? 'Location permission is blocked. Enable it in app settings.'
+                  : 'Location permission is needed to save the apartment pin.',
+            ),
+            action: permission == LocationPermission.deniedForever
+                ? SnackBarAction(
+                    label: 'Settings',
+                    onPressed: () => JumaaPermissionService.instance.openSettings(),
+                  )
+                : null,
+          ),
+        );
+        return;
+      }
+
+      final position = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(accuracy: LocationAccuracy.high),
+      );
+
+      if (!mounted) return;
+      setState(() {
+        _latitude = position.latitude;
+        _longitude = position.longitude;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Apartment GPS location captured.')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not capture apartment location: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _isGettingLocation = false);
+    }
+  }
+
   bool _obscurePassword = true;
   bool _isCreating = false;
   bool _acceptedTerms = false;
@@ -15031,6 +15695,8 @@ class _RegisterApartmentPageState extends State<RegisterApartmentPage> {
             'subcounty': _selectedSubcounty!,
             'location': location,
             'address': address,
+            'latitude': _latitude,
+            'longitude': _longitude,
             'description': '',
             'payment_method': 'till',
             'mpesa_till_number': '',
@@ -15077,7 +15743,6 @@ class _RegisterApartmentPageState extends State<RegisterApartmentPage> {
         fullName: ownerName,
         email: email,
         phone: phone,
-        password: password,
         propertyName: propertyName,
         location: location,
         units: _unitsController.text.trim(),
@@ -15304,6 +15969,9 @@ class _RegisterApartmentPageState extends State<RegisterApartmentPage> {
               validator: (value) {
                 if (value == null || value.trim().isEmpty) {
                   return 'Enter your phone number';
+                }
+                if (!_isValidKenyanMobileNumber(value)) {
+                  return 'Enter a valid Kenyan mobile number, e.g. 0712345678 or +254712345678.';
                 }
                 return null;
               },
@@ -15616,6 +16284,33 @@ class _RegisterApartmentPageState extends State<RegisterApartmentPage> {
                 return null;
               },
             ),
+
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              onPressed: _isGettingLocation ? null : _capturePropertyLocation,
+              icon: _isGettingLocation
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.my_location_rounded),
+              label: Text(
+                _isGettingLocation
+                    ? 'Capturing apartment GPS...'
+                    : _latitude == null
+                        ? 'Pin apartment location with GPS'
+                        : 'Apartment GPS captured • Update pin',
+              ),
+            ),
+            if (_latitude != null && _longitude != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  'Map pin: ${_latitude!.toStringAsFixed(6)}, ${_longitude!.toStringAsFixed(6)}',
+                  style: const TextStyle(fontSize: 12, color: Color(0xFF0B3D2E)),
+                ),
+              ),
 
             const SizedBox(height: 18),
 
@@ -16106,82 +16801,6 @@ class _PublicPropertyRoutePageState extends State<PublicPropertyRoutePage> {
     return '${distance.round()} m';
   }
 
-  Future<void> _openPropertyAreaInMaps() async {
-    final property = widget.property;
-    final position = _currentPosition;
-
-    final parts = [
-      property.address,
-      property.location,
-      property.subcounty,
-      property.county,
-    ].where((value) => value.trim().isNotEmpty).toList();
-
-    if (parts.isEmpty) {
-      if (!mounted) return;
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('No property area information is available.'),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
-
-      return;
-    }
-
-    final destination = Uri.encodeComponent(parts.join(', '));
-
-    // When JUMAA has the user's GPS, open Google Maps directions
-    // from the user's current position to the property's general area.
-    if (position != null) {
-      final origin = '${position.latitude},${position.longitude}';
-
-      final mapsUrl = Uri.parse(
-        'https://www.google.com/maps/dir/?api=1'
-        '&origin=$origin'
-        '&destination=$destination'
-        '&travelmode=driving',
-      );
-
-      final launched = await launchUrl(
-        mapsUrl,
-        mode: LaunchMode.externalApplication,
-      );
-
-      if (!launched && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Could not open Google Maps.'),
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
-      }
-
-      return;
-    }
-
-    // If the user has not granted location access, fall back to
-    // searching for the property's general area.
-    final mapsUrl = Uri.parse(
-      'https://www.google.com/maps/search/?api=1&query=$destination',
-    );
-
-    final launched = await launchUrl(
-      mapsUrl,
-      mode: LaunchMode.externalApplication,
-    );
-
-    if (!launched && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Could not open Google Maps.'),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
-    }
-  }
-
   Future<void> _openGoogleMaps() async {
     final property = widget.property;
     final position = _currentPosition;
@@ -16191,10 +16810,15 @@ class _PublicPropertyRoutePageState extends State<PublicPropertyRoutePage> {
     // ----------------------------------------------------------
     // EXACT PROPERTY GPS AVAILABLE
     // ----------------------------------------------------------
-    if (position != null && latitude != null && longitude != null) {
+    if (latitude != null && longitude != null) {
+      // If JUMAA location permission is unavailable, let Google Maps use
+      // the device's own current location as the route origin.
+      final origin = position == null
+          ? ''
+          : '&origin=${position.latitude},${position.longitude}';
       final mapsUrl = Uri.parse(
         'https://www.google.com/maps/dir/?api=1'
-        '&origin=${position.latitude},${position.longitude}'
+        '$origin'
         '&destination=$latitude,$longitude'
         '&travelmode=driving',
       );
@@ -16270,8 +16894,9 @@ class _PublicPropertyRoutePageState extends State<PublicPropertyRoutePage> {
     } else {
       // No user GPS available — search for the property area.
       mapsUrl = Uri.parse(
-        'https://www.google.com/maps/search/?api=1'
-        '&query=$destination',
+        'https://www.google.com/maps/dir/?api=1'
+        '&destination=$destination'
+        '&travelmode=driving',
       );
     }
 
@@ -16458,10 +17083,12 @@ class _PublicPropertyRoutePageState extends State<PublicPropertyRoutePage> {
                                   ),
                                 ),
                                 const SizedBox(width: 14),
-                                const Expanded(
+                                Expanded(
                                   child: Text(
-                                    'Property Area',
-                                    style: TextStyle(
+                                    property.latitude != null && property.longitude != null
+                                        ? 'Apartment GPS pin'
+                                        : 'Property Area',
+                                    style: const TextStyle(
                                       fontSize: 19,
                                       fontWeight: FontWeight.w900,
                                     ),
@@ -16507,10 +17134,11 @@ class _PublicPropertyRoutePageState extends State<PublicPropertyRoutePage> {
                                 color: Colors.orange.withValues(alpha: 0.08),
                                 borderRadius: BorderRadius.circular(14),
                               ),
-                              child: const Text(
-                                'This is the general area provided for this property. '
-                                'An exact GPS location has not been provided by the property owner.',
-                                style: TextStyle(fontSize: 14, height: 1.5),
+                              child: Text(
+                                property.latitude != null && property.longitude != null
+                                    ? 'The apartment has an exact GPS pin. JUMAA could not read your current location; Google Maps can use your device location to create directions.'
+                                    : 'The property has no exact GPS pin. Google Maps will route to the supplied address or general area.',
+                                style: const TextStyle(fontSize: 14, height: 1.5),
                               ),
                             ),
 
@@ -16519,9 +17147,13 @@ class _PublicPropertyRoutePageState extends State<PublicPropertyRoutePage> {
                             SizedBox(
                               width: double.infinity,
                               child: FilledButton.icon(
-                                onPressed: _openPropertyAreaInMaps,
-                                icon: const Icon(Icons.map_rounded),
-                                label: const Text('OPEN AREA IN MAPS'),
+                                onPressed: _openGoogleMaps,
+                                icon: const Icon(Icons.directions_rounded),
+                                label: Text(
+                                  property.latitude != null && property.longitude != null
+                                      ? 'GET DIRECTIONS IN MAPS'
+                                      : 'ROUTE TO PROPERTY AREA',
+                                ),
                               ),
                             ),
 
@@ -18166,7 +18798,8 @@ class _JUMAALoginPageState extends State<JUMAALoginPage> {
 
   Future<void> _login() async {
     final identifier = _emailController.text.trim();
-    final password = _passwordController.text.trim();
+    // Passwords are not trimmed: leading/trailing spaces may be intentional.
+    final password = _passwordController.text;
 
     if (identifier.isEmpty || password.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -18211,49 +18844,29 @@ class _JUMAALoginPageState extends State<JUMAALoginPage> {
       // Owner accounts are created with role = owner.
       // Landlord accounts are created with role = landlord.
       // ----------------------------------------------------------
-      String? role = user.userMetadata?['role']
-          ?.toString()
-          .toLowerCase()
-          .trim();
+      // Read the server-owned profile before routing to any account area.
+      // Never trust the user-editable Auth metadata role as a fallback.
+      final profile = await OpenNestStore.supabase
+          .from('profiles')
+          .select('role,account_status,suspension_reason')
+          .eq('id', user.id)
+          .maybeSingle();
 
-      String accountStatus = 'active';
-      String suspensionReason = '';
-
-      debugPrint('JUMAA LOGIN: metadata role=$role');
-
-      // ----------------------------------------------------------
-      // Load the real profile from Supabase.
-      // This also gives us the account suspension state.
-      // ----------------------------------------------------------
-      try {
-        final profile = await OpenNestStore.supabase
-            .from('profiles')
-            .select('role,account_status,suspension_reason')
-            .eq('id', user.id)
-            .maybeSingle();
-
-        if (profile != null) {
-          final profileRole = profile['role']?.toString().toLowerCase().trim();
-
-          if (profileRole != null && profileRole.isNotEmpty) {
-            role = profileRole;
-          }
-
-          accountStatus =
-              profile['account_status']?.toString().toLowerCase().trim() ??
-              'active';
-
-          suspensionReason =
-              profile['suspension_reason']?.toString().trim() ?? '';
-        }
-
-        debugPrint(
-          'JUMAA LOGIN: profile role=$role '
-          'accountStatus=$accountStatus',
-        );
-      } catch (e) {
-        debugPrint('JUMAA LOGIN: Could not read profile: $e');
+      final role = profile?['role']?.toString().toLowerCase().trim();
+      if (role == null || role.isEmpty) {
+        await OpenNestStore.supabase.auth.signOut();
+        throw Exception('Your JUMAA account role is not configured. Contact support.');
       }
+
+      final accountStatus =
+          profile?['account_status']?.toString().toLowerCase().trim() ?? 'active';
+      final suspensionReason =
+          profile?['suspension_reason']?.toString().trim() ?? '';
+
+      debugPrint(
+        'JUMAA LOGIN: verified profile role=$role '
+        'accountStatus=$accountStatus',
+      );
 
       // ----------------------------------------------------------
       // BLOCK SUSPENDED ACCOUNTS.
@@ -18401,6 +19014,18 @@ class _JUMAALoginPageState extends State<JUMAALoginPage> {
           _isLoggingIn = false;
         });
 
+        if (tenantProfile['must_reset_password'] == true) {
+          Navigator.pushReplacement(
+            context,
+            MaterialPageRoute(
+              builder: (_) => TenantResetPasswordPage(
+                tenantProfile: tenantProfile,
+              ),
+            ),
+          );
+          return;
+        }
+
         final tenantDashboard = TenantDashboardPage(
           tenantProfile: tenantProfile,
         );
@@ -18435,7 +19060,7 @@ class _JUMAALoginPageState extends State<JUMAALoginPage> {
       // ----------------------------------------------------------
       // PROPERTY OWNER LOGIN
       // ----------------------------------------------------------
-      if (role == 'owner' || role == null || role.isEmpty) {
+      if (role == 'owner') {
         debugPrint('JUMAA LOGIN: Owner account detected.');
 
         await OpenNestStore.loadOwners();
@@ -18477,6 +19102,7 @@ class _JUMAALoginPageState extends State<JUMAALoginPage> {
         'This account is not registered as a JUMAA owner or landlord account.',
       );
     } on AuthException catch (e) {
+      await OpenNestStore.supabase.auth.signOut();
       if (!mounted) return;
 
       setState(() {
@@ -18494,6 +19120,7 @@ class _JUMAALoginPageState extends State<JUMAALoginPage> {
         ),
       );
     } catch (e) {
+      await OpenNestStore.supabase.auth.signOut();
       if (!mounted) return;
 
       setState(() {
@@ -18676,9 +19303,9 @@ class JUMAAPasswordResetService {
         body: jsonEncode(body),
       );
 
-      debugPrint(
-        'PASSWORD RESET: status=${response.statusCode} body=${response.body}',
-      );
+      // Never log password-reset responses: verification responses may
+      // contain short-lived reset credentials.
+      debugPrint('PASSWORD RESET: HTTP ${response.statusCode}');
 
       Map<String, dynamic> data;
 
@@ -18700,7 +19327,7 @@ class JUMAAPasswordResetService {
         'error': data['error']?.toString() ?? 'Password reset request failed.',
       };
     } catch (e) {
-      debugPrint('PASSWORD RESET ERROR: $e');
+      debugPrint('PASSWORD RESET: request could not be completed.');
 
       return {
         'success': false,
@@ -19404,23 +20031,93 @@ class _ChatListScreenState extends State<ChatListScreen> {
 
   final List<Map<String, dynamic>> _contacts = [];
   final List<Map<String, dynamic>> _conversations = [];
+  RealtimeChannel? _inboxChannel;
+  bool _refreshingInbox = false;
 
   String get _currentUserId =>
-      widget.tenantProfile?['auth_user_id']?.toString() ??
-      widget.tenantProfile?['user_id']?.toString() ??
-      OpenNestStore.supabase.auth.currentUser?.id ??
-      '';
+      OpenNestStore.supabase.auth.currentUser?.id ?? '';
 
-  String get _propertyId =>
-      widget.propertyId ??
-      widget.tenantProfile?['property_id']?.toString() ??
-      _ownerPropertyId ??
-      '';
+  String get _propertyId {
+    final suppliedPropertyId = widget.propertyId?.trim() ?? '';
+    if (suppliedPropertyId.isNotEmpty) return suppliedPropertyId;
+
+    final tenantPropertyId =
+        widget.tenantProfile?['property_id']?.toString().trim() ?? '';
+    if (tenantPropertyId.isNotEmpty) return tenantPropertyId;
+
+    return _ownerPropertyId ?? '';
+  }
 
   @override
   void initState() {
     super.initState();
-    _loadMessagingData();
+    unawaited(_initializeMessaging());
+  }
+
+  Future<void> _initializeMessaging() async {
+    await _loadMessagingData();
+    _subscribeToInboxUpdates();
+  }
+
+  void _subscribeToInboxUpdates() {
+    if (_currentUserId.isEmpty) return;
+    _inboxChannel = OpenNestStore.supabase
+        .channel('jumaa_inbox_$_currentUserId')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.insert,
+          schema: 'public',
+          table: 'messages',
+          callback: (payload) {
+            final row = payload.newRecord;
+            if (row['receiver_id']?.toString() == _currentUserId) {
+              unawaited(_markMessageDelivered(row['id']?.toString() ?? ''));
+            }
+            if (row['sender_id']?.toString() == _currentUserId ||
+                row['receiver_id']?.toString() == _currentUserId) {
+              unawaited(_refreshInbox());
+            }
+          },
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.update,
+          schema: 'public',
+          table: 'messages',
+          callback: (payload) {
+            final row = payload.newRecord;
+            if (row['sender_id']?.toString() == _currentUserId ||
+                row['receiver_id']?.toString() == _currentUserId) {
+              unawaited(_refreshInbox());
+            }
+          },
+        )
+        .subscribe();
+  }
+
+  Future<void> _markMessageDelivered(String messageId) async {
+    if (messageId.isEmpty || _currentUserId.isEmpty) return;
+    try {
+      await OpenNestStore.supabase
+          .from('messages')
+          .update({
+            'status': 'delivered',
+            'delivered_at': DateTime.now().toUtc().toIso8601String(),
+          })
+          .eq('id', messageId)
+          .eq('receiver_id', _currentUserId)
+          .eq('status', 'sent');
+    } catch (e) {
+      debugPrint('JUMAA INBOX DELIVERY RECEIPT ERROR: $e');
+    }
+  }
+
+  Future<void> _refreshInbox() async {
+    if (!mounted || _refreshingInbox) return;
+    _refreshingInbox = true;
+    try {
+      await _loadMessagingData();
+    } finally {
+      _refreshingInbox = false;
+    }
   }
 
   Future<void> _loadMessagingData() async {
@@ -19437,10 +20134,26 @@ class _ChatListScreenState extends State<ChatListScreen> {
 
       final user = OpenNestStore.supabase.auth.currentUser;
 
-      debugPrint('MESSAGING: current user = $_currentUserId');
-      debugPrint('MESSAGING: auth role = ${user?.userMetadata?['role']}');
+      if (user == null) {
+        throw Exception('Your session has expired. Please log in again.');
+      }
 
-      final role = user?.userMetadata?['role']?.toString().toLowerCase() ?? '';
+      // Database profile is authoritative. Auth user_metadata is client-editable
+      // and must never decide which messaging directory a user can see.
+      final profile = await OpenNestStore.supabase
+          .from('profiles')
+          .select('role')
+          .eq('id', user.id)
+          .maybeSingle();
+
+      final role = profile?['role']?.toString().trim().toLowerCase() ?? '';
+
+      debugPrint('MESSAGING: current user = $_currentUserId');
+      debugPrint('MESSAGING: verified database role = $role');
+
+      if (role.isEmpty) {
+        throw Exception('Your account role could not be verified.');
+      }
 
       /*
        * OWNER MESSAGING
@@ -19468,61 +20181,46 @@ class _ChatListScreenState extends State<ChatListScreen> {
         );
 
         if (properties.isNotEmpty) {
-          // The current owner dashboard is property-focused.
-          // Keep the first owned property as the default chat property.
           _ownerPropertyId = properties.first['id']?.toString();
 
-          final landlordIds = properties
-              .map((property) => property['landlord_id']?.toString() ?? '')
-              .where((id) => id.isNotEmpty)
-              .toSet()
-              .toList();
+          // Use the same database-approved contact directory as every other
+          // role so stale landlord assignments are never shown as chat targets.
+          for (final property in properties) {
+            final propertyId = property['id']?.toString() ?? '';
+            if (propertyId.isEmpty) continue;
 
-          debugPrint('OWNER MESSAGES: landlord IDs = $landlordIds');
+            final propertyName = property['name']?.toString() ?? 'Property';
+            final response = await OpenNestStore.supabase.rpc(
+              'get_messaging_contacts',
+              params: {'p_property_id': propertyId},
+            );
 
-          if (landlordIds.isNotEmpty) {
-            final landlordRows = await OpenNestStore.supabase
-                .from('landlords')
-                .select('id, full_name, email, phone')
-                .inFilter('id', landlordIds);
+            for (final row in response) {
+              final contact = Map<String, dynamic>.from(row);
+              final profileId = contact['profile_id']?.toString() ?? '';
+              final contactRole =
+                  contact['role']?.toString().trim().toLowerCase() ?? '';
 
-            for (final property in properties) {
-              final landlordId = property['landlord_id']?.toString() ?? '';
-
-              if (landlordId.isEmpty) continue;
-
-              final matchingLandlords = landlordRows.where(
-                (row) => row['id']?.toString() == landlordId,
-              );
-
-              for (final row in matchingLandlords) {
-                final propertyId = property['id']?.toString() ?? '';
-
-                final propertyName = property['name']?.toString() ?? 'Property';
-
-                final landlordName = row['full_name']?.toString() ?? 'Landlord';
-
-                _contacts.add({
-                  'id': landlordId,
-                  'profile_id': landlordId,
-                  'name': landlordName,
-                  'email': row['email']?.toString() ?? '',
-                  'phone': row['phone']?.toString() ?? '',
-                  'type': 'landlord',
-                  'unit_id': '',
-                  'tenant_id': '',
-                  'property_id': propertyId,
-                  'property_name': propertyName,
-                  'can_chat': true,
-                });
-
-                debugPrint(
-                  'OWNER MESSAGES CONTACT: '
-                  '$landlordName '
-                  '(${row['email']}) '
-                  'property=$propertyName',
-                );
+              if (profileId.isEmpty ||
+                  profileId == _currentUserId ||
+                  contactRole != 'landlord' ||
+                  contact['can_chat'] != true) {
+                continue;
               }
+
+              _contacts.add({
+                'id': profileId,
+                'profile_id': profileId,
+                'name': contact['display_name']?.toString() ?? 'Landlord',
+                'email': '',
+                'phone': '',
+                'type': 'landlord',
+                'unit_id': '',
+                'tenant_id': '',
+                'property_id': propertyId,
+                'property_name': propertyName,
+                'can_chat': true,
+              });
             }
           }
         }
@@ -19534,6 +20232,9 @@ class _ChatListScreenState extends State<ChatListScreen> {
 
         if (!mounted) return;
 
+        await _loadExistingConversations();
+
+        if (!mounted) return;
         setState(() {
           _loading = false;
         });
@@ -19623,7 +20324,13 @@ class _ChatListScreenState extends State<ChatListScreen> {
   }
 
   Future<void> _loadExistingConversations() async {
-    if (_currentUserId.isEmpty || _propertyId.isEmpty) {
+    final propertyIds = _contacts
+        .map((contact) => contact['property_id']?.toString() ?? '')
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList();
+
+    if (_currentUserId.isEmpty || propertyIds.isEmpty) {
       return;
     }
 
@@ -19648,7 +20355,7 @@ class _ChatListScreenState extends State<ChatListScreen> {
             .from('conversations')
             .select('id, property_id, unit_id, created_at')
             .eq('id', conversationId)
-            .eq('property_id', _propertyId)
+            .inFilter('property_id', propertyIds)
             .maybeSingle();
 
         if (conversation == null) {
@@ -19666,14 +20373,19 @@ class _ChatListScreenState extends State<ChatListScreen> {
             .where((id) => id != _currentUserId)
             .toList();
 
-        if (otherIds.isEmpty) {
+        // This inbox is for direct one-to-one conversations only.
+        if (otherIds.length != 1) {
           continue;
         }
 
-        final otherId = otherIds.first;
+        final otherId = otherIds.single;
 
+        final conversationPropertyId =
+            conversation['property_id']?.toString() ?? '';
         final contact = _contacts.cast<Map<String, dynamic>?>().firstWhere(
-          (item) => item?['id']?.toString() == otherId,
+          (item) =>
+              item?['id']?.toString() == otherId &&
+              item?['property_id']?.toString() == conversationPropertyId,
           orElse: () => null,
         );
 
@@ -19686,23 +20398,28 @@ class _ChatListScreenState extends State<ChatListScreen> {
           continue;
         }
 
-        final cutoff = DateTime.now().toUtc().subtract(
-          const Duration(days: 30),
-        );
-
         final latestMessage = await OpenNestStore.supabase
             .from('messages')
             .select('id, sender_id, receiver_id, message, status, created_at')
             .eq('conversation_id', conversationId)
-            .gte('created_at', cutoff.toIso8601String())
             .order('created_at', ascending: false)
             .limit(1)
             .maybeSingle();
 
+        final unreadMessages = await OpenNestStore.supabase
+            .from('messages')
+            .select('id')
+            .eq('conversation_id', conversationId)
+            .eq('receiver_id', _currentUserId)
+            .inFilter('status', ['sent', 'delivered'])
+            .limit(1);
+
         _conversations.add({
           'conversation_id': conversationId,
           'contact': contact,
+          'property_id': conversationPropertyId,
           'latest_message': latestMessage,
+          'has_unread': unreadMessages.isNotEmpty,
           'created_at': conversation['created_at'],
         });
       }
@@ -19730,20 +20447,21 @@ class _ChatListScreenState extends State<ChatListScreen> {
 
   Future<String?> _getOrCreateConversation(Map<String, dynamic> contact) async {
     final receiverId = contact['id']?.toString() ?? '';
+    final propertyId = contact['property_id']?.toString() ?? _propertyId;
 
-    if (_currentUserId.isEmpty || receiverId.isEmpty || _propertyId.isEmpty) {
+    if (_currentUserId.isEmpty || receiverId.isEmpty || propertyId.isEmpty) {
       return null;
     }
 
     debugPrint('===== CHAT RPC =====');
     debugPrint('Current user: $_currentUserId');
-    debugPrint('Property: $_propertyId');
+    debugPrint('Property: $propertyId');
     debugPrint('Receiver: $receiverId');
     debugPrint('===================');
 
     final response = await OpenNestStore.supabase.rpc(
       'get_or_create_apartment_conversation',
-      params: {'p_property_id': _propertyId, 'p_receiver_id': receiverId},
+      params: {'p_property_id': propertyId, 'p_receiver_id': receiverId},
     );
 
     final conversationId = response?.toString();
@@ -19782,7 +20500,7 @@ class _ChatListScreenState extends State<ChatListScreen> {
             conversationId: conversationId,
             currentUserId: _currentUserId,
             contact: contact,
-            propertyId: _propertyId,
+            propertyId: contact['property_id']?.toString() ?? _propertyId,
           ),
         ),
       );
@@ -19841,6 +20559,15 @@ class _ChatListScreenState extends State<ChatListScreen> {
   }
 
   @override
+  void dispose() {
+    final channel = _inboxChannel;
+    if (channel != null) {
+      unawaited(OpenNestStore.supabase.removeChannel(channel));
+    }
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Colors.white,
@@ -19887,13 +20614,17 @@ class _ChatListScreenState extends State<ChatListScreen> {
                               .firstWhere(
                                 (item) =>
                                     item?['contact']?['id']?.toString() ==
-                                    contact['id']?.toString(),
+                                        contact['id']?.toString() &&
+                                    item?['property_id']?.toString() ==
+                                        contact['property_id']?.toString(),
                                 orElse: () => null,
                               );
 
                           final latestMessage = conversation?['latest_message'];
 
                           final hasMessage = latestMessage != null;
+                          final hasUnread =
+                              conversation?['has_unread'] == true;
 
                           final canChat = contact['can_chat'] == true;
 
@@ -19907,12 +20638,19 @@ class _ChatListScreenState extends State<ChatListScreen> {
                               ? 'Owner'
                               : 'Tenant';
 
+                          final propertyName =
+                              contact['property_name']?.toString() ?? '';
+                          final latestText =
+                              latestMessage?['message']?.toString() ?? 'Message';
                           final subtitle = hasMessage
-                              ? latestMessage['message']?.toString() ??
-                                    'Message'
+                              ? propertyName.isNotEmpty
+                                  ? '$propertyName · $latestText'
+                                  : latestText
                               : canChat
-                              ? 'Tap to start chatting'
-                              : 'Messaging unavailable';
+                                  ? propertyName.isNotEmpty
+                                      ? 'Property · $propertyName'
+                                      : 'Tap to start chatting'
+                                  : 'Messaging unavailable';
 
                           return Column(
                             children: [
@@ -20005,9 +20743,24 @@ class _ChatListScreenState extends State<ChatListScreen> {
                                   ),
                                 ),
                                 trailing: canChat
-                                    ? const Icon(
-                                        Icons.chevron_right,
-                                        color: Colors.grey,
+                                    ? Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          if (hasUnread)
+                                            Container(
+                                              width: 9,
+                                              height: 9,
+                                              decoration: const BoxDecoration(
+                                                color: Color(0xFF20A464),
+                                                shape: BoxShape.circle,
+                                              ),
+                                            ),
+                                          const SizedBox(width: 8),
+                                          const Icon(
+                                            Icons.chevron_right,
+                                            color: Colors.grey,
+                                          ),
+                                        ],
                                       )
                                     : Icon(
                                         Icons.lock_outline_rounded,
@@ -20088,22 +20841,32 @@ class TenantChatConversationScreen extends StatefulWidget {
 class _TenantChatConversationScreenState
     extends State<TenantChatConversationScreen> {
   final TextEditingController _messageController = TextEditingController();
-
   final ScrollController _scrollController = ScrollController();
+
+  final SupabaseClient _supabase = OpenNestStore.supabase;
+  RealtimeChannel? _messageChannel;
 
   List<Map<String, dynamic>> _messages = [];
   bool _loading = true;
   bool _sending = false;
+  Map<String, dynamic>? _replyingTo;
+  Map<String, dynamic>? _editingMessage;
+  String? _loadError;
 
   String get _receiverId => widget.contact['id']?.toString() ?? '';
-
   String get _contactName => widget.contact['name']?.toString() ?? 'Member';
+  String get _contactRole =>
+      widget.contact['type']?.toString().toLowerCase() ?? 'member';
+  String get _currentUserId =>
+      _supabase.auth.currentUser?.id ?? widget.currentUserId;
 
-  bool get _isLandlord => widget.contact['type'] == 'landlord';
+  bool get _isLandlord => _contactRole == 'landlord';
+  bool get _isOwner => _contactRole == 'owner';
 
   @override
   void initState() {
     super.initState();
+    _subscribeToMessages();
     _loadMessages();
   }
 
@@ -20111,91 +20874,341 @@ class _TenantChatConversationScreenState
   void dispose() {
     _messageController.dispose();
     _scrollController.dispose();
+    final channel = _messageChannel;
+    if (channel != null) {
+      unawaited(_supabase.removeChannel(channel));
+    }
     super.dispose();
+  }
+
+  void _subscribeToMessages() {
+    _messageChannel = _supabase
+        .channel('jumaa_chat_${widget.conversationId}_${widget.currentUserId}')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.insert,
+          schema: 'public',
+          table: 'messages',
+          callback: (payload) {
+            final row = Map<String, dynamic>.from(payload.newRecord);
+            if (row['conversation_id']?.toString() != widget.conversationId) {
+              return;
+            }
+            _upsertMessage(row);
+            if (row['receiver_id']?.toString() == _currentUserId) {
+              unawaited(_markMessageRead(row['id']?.toString() ?? ''));
+            }
+          },
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.update,
+          schema: 'public',
+          table: 'messages',
+          callback: (payload) {
+            final row = Map<String, dynamic>.from(payload.newRecord);
+            if (row['conversation_id']?.toString() == widget.conversationId) {
+              _upsertMessage(row);
+            }
+          },
+        )
+        .subscribe();
+  }
+
+  int _messageStatusRank(dynamic value) {
+    switch (value?.toString().toLowerCase()) {
+      case 'read':
+        return 2;
+      case 'delivered':
+        return 1;
+      default:
+        return 0;
+    }
+  }
+
+  void _upsertMessage(Map<String, dynamic> message) {
+    if (!mounted) return;
+    final id = message['id']?.toString() ?? '';
+    if (id.isEmpty) return;
+
+    setState(() {
+      final index = _messages.indexWhere(
+        (existing) => existing['id']?.toString() == id,
+      );
+      if (index == -1) {
+        _messages.add(message);
+      } else {
+        _messages[index] = {..._messages[index], ...message};
+      }
+      _messages.sort((a, b) {
+        final aDate = DateTime.tryParse(a['created_at']?.toString() ?? '') ??
+            DateTime.fromMillisecondsSinceEpoch(0);
+        final bDate = DateTime.tryParse(b['created_at']?.toString() ?? '') ??
+            DateTime.fromMillisecondsSinceEpoch(0);
+        return aDate.compareTo(bDate);
+      });
+    });
+    _scrollToBottom();
   }
 
   Future<void> _loadMessages() async {
     try {
-      final cutoff = DateTime.now().toUtc().subtract(const Duration(days: 30));
-
-      final response = await OpenNestStore.supabase
+      final response = await _supabase
           .from('messages')
           .select(
-            'id, sender_id, receiver_id, conversation_id, '
-            'message, status, created_at, delivered_at, read_at',
+            'id, sender_id, receiver_id, conversation_id, message, status, '
+            'created_at, delivered_at, read_at, deleted_for_everyone_at, '
+            'reply_to_message_id, edited_at',
           )
           .eq('conversation_id', widget.conversationId)
-          .gte('created_at', cutoff.toIso8601String())
           .order('created_at', ascending: true);
 
       if (!mounted) return;
-
+      final mergedById = <String, Map<String, dynamic>>{
+        for (final message in response)
+          message['id'].toString(): Map<String, dynamic>.from(message),
+      };
+      // Keep realtime events received while the history query was in flight.
+      for (final message in _messages) {
+        final id = message['id']?.toString() ?? '';
+        if (id.isEmpty) continue;
+        final loadedMessage = mergedById[id];
+        if (loadedMessage == null ||
+            _messageStatusRank(message['status']) >=
+                _messageStatusRank(loadedMessage['status'])) {
+          mergedById[id] = {...?loadedMessage, ...message};
+        }
+      }
+      final mergedMessages = mergedById.values.toList()
+        ..sort((a, b) {
+          final aDate = DateTime.tryParse(a['created_at']?.toString() ?? '') ??
+              DateTime.fromMillisecondsSinceEpoch(0);
+          final bDate = DateTime.tryParse(b['created_at']?.toString() ?? '') ??
+              DateTime.fromMillisecondsSinceEpoch(0);
+          return aDate.compareTo(bDate);
+        });
       setState(() {
-        _messages = List<Map<String, dynamic>>.from(response);
+        _messages = mergedMessages;
         _loading = false;
+        _loadError = null;
       });
-
       _scrollToBottom();
+      await _markVisibleMessagesRead();
     } catch (e) {
-      debugPrint('TENANT CHAT LOAD ERROR: $e');
-
+      debugPrint('JUMAA CHAT LOAD ERROR: $e');
       if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _loadError = 'Could not load this conversation. Check your connection and try again.';
+      });
+    }
+  }
 
-      setState(() => _loading = false);
+  Future<void> _markVisibleMessagesRead() async {
+    final unreadIds = _messages
+        .where(
+          (message) =>
+              message['receiver_id']?.toString() == _currentUserId &&
+              message['status']?.toString() != 'read',
+        )
+        .map((message) => message['id']?.toString() ?? '')
+        .where((id) => id.isNotEmpty)
+        .toList();
 
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('Could not load messages: $e')));
+    for (final id in unreadIds) {
+      await _markMessageRead(id);
+    }
+  }
+
+  Future<void> _markMessageRead(String messageId) async {
+    if (messageId.isEmpty || _currentUserId.isEmpty) return;
+    try {
+      final updated = await _supabase
+          .from('messages')
+          .update({
+            'status': 'read',
+            'read_at': DateTime.now().toUtc().toIso8601String(),
+          })
+          .eq('id', messageId)
+          .eq('receiver_id', _currentUserId)
+          .inFilter('status', ['sent', 'delivered'])
+          .select('id, status')
+          .maybeSingle();
+
+      if (updated == null || !mounted) return;
+      final index = _messages.indexWhere(
+        (message) => message['id']?.toString() == messageId,
+      );
+      if (index >= 0) {
+        setState(() {
+          _messages[index] = {
+            ..._messages[index],
+            'status': 'read',
+            'read_at': DateTime.now().toUtc().toIso8601String(),
+          };
+        });
+      }
+    } catch (e) {
+      debugPrint('JUMAA CHAT READ RECEIPT ERROR: $e');
     }
   }
 
   Future<void> _sendMessage() async {
     final text = _messageController.text.trim();
-
-    if (text.isEmpty || _sending || _receiverId.isEmpty) {
+    if (text.isEmpty || _sending) return;
+    if (_editingMessage != null) {
+      await _saveEditedMessage(text);
       return;
     }
 
-    setState(() {
-      _sending = true;
-    });
+    final authenticatedUserId = _supabase.auth.currentUser?.id;
+    if (authenticatedUserId == null || authenticatedUserId != widget.currentUserId) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Your session has changed. Please sign in again.')),
+      );
+      return;
+    }
+    if (_receiverId.isEmpty || _receiverId == authenticatedUserId) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('This contact is not available for messaging.')),
+      );
+      return;
+    }
 
+    setState(() => _sending = true);
     try {
-      await OpenNestStore.supabase.from('messages').insert({
-        'sender_id': widget.currentUserId,
+      await _supabase.from('messages').insert({
+        'sender_id': authenticatedUserId,
         'receiver_id': _receiverId,
         'conversation_id': widget.conversationId,
         'message': text,
         'status': 'sent',
+        if (_replyingTo != null)
+          'reply_to_message_id': _replyingTo!['id'],
       });
-
+      if (!mounted) return;
       _messageController.clear();
-
+      setState(() => _replyingTo = null);
       await _loadMessages();
     } catch (e) {
-      debugPrint('TENANT CHAT SEND ERROR: $e');
-
+      debugPrint('JUMAA CHAT SEND ERROR: $e');
       if (!mounted) return;
-
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('Could not send message: $e')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Message was not sent. Your text is still here. ($e)'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
     } finally {
-      if (mounted) {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  void _replyToConversationMessage(Map<String, dynamic> message) {
+    setState(() {
+      _editingMessage = null;
+      _replyingTo = message;
+      _messageController.clear();
+    });
+  }
+
+  void _editConversationMessage(Map<String, dynamic> message) {
+    setState(() {
+      _replyingTo = null;
+      _editingMessage = message;
+      _messageController.text = message['message']?.toString() ?? '';
+    });
+  }
+
+  Future<void> _saveEditedMessage(String text) async {
+    final message = _editingMessage;
+    if (message == null) return;
+    try {
+      await _supabase.rpc('edit_chat_message', params: {
+        'p_message_id': message['id'],
+        'p_new_message': text,
+      });
+      if (!mounted) return;
+      _upsertMessage({
+        ...message,
+        'message': text,
+        'edited_at': DateTime.now().toUtc().toIso8601String(),
+      });
+      setState(() {
+        _editingMessage = null;
+        _replyingTo = null;
+      });
+      _messageController.clear();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not edit message: $e')),
+      );
+    }
+  }
+
+  Future<void> _deleteTenantChatMessage(
+    Map<String, dynamic> message,
+    String scope,
+  ) async {
+    final messageId = message['id']?.toString() ?? '';
+    if (messageId.isEmpty) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Delete message?'),
+        content: Text(
+          scope == 'for_everyone'
+              ? 'Delete this message for both people? This can only be done within 15 minutes of sending.'
+              : 'Remove this message from your view only?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      await _supabase.rpc(
+        'delete_chat_message',
+        params: {'p_message_id': messageId, 'p_scope': scope},
+      );
+      if (!mounted) return;
+      if (scope == 'for_me') {
         setState(() {
-          _sending = false;
+          _messages.removeWhere((item) => item['id']?.toString() == messageId);
+        });
+      } else {
+        setState(() {
+          final index = _messages.indexWhere((item) => item['id']?.toString() == messageId);
+          if (index >= 0) {
+            _messages[index] = {
+              ..._messages[index],
+              'message': 'This message was deleted',
+              'deleted_for_everyone_at': DateTime.now().toUtc().toIso8601String(),
+            };
+          }
         });
       }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not delete message: $e')),
+      );
     }
   }
 
   void _scrollToBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!_scrollController.hasClients) {
-        return;
-      }
-
+      if (!_scrollController.hasClients) return;
       _scrollController.animateTo(
         _scrollController.position.maxScrollExtent,
-        duration: const Duration(milliseconds: 250),
+        duration: const Duration(milliseconds: 220),
         curve: Curves.easeOut,
       );
     });
@@ -20203,227 +21216,380 @@ class _TenantChatConversationScreenState
 
   String _formatTime(dynamic value) {
     final date = DateTime.tryParse(value?.toString() ?? '');
-
     if (date == null) return '';
-
     final local = date.toLocal();
-
-    return '${local.hour.toString().padLeft(2, '0')}:'
-        '${local.minute.toString().padLeft(2, '0')}';
+    final hour = local.hour % 12 == 0 ? 12 : local.hour % 12;
+    final minute = local.minute.toString().padLeft(2, '0');
+    final period = local.hour >= 12 ? 'PM' : 'AM';
+    return '$hour:$minute $period';
   }
 
-  Widget _buildBubble(Map<String, dynamic> message) {
-    final sender = message['sender_id']?.toString() ?? '';
+  Widget _buildStatus(Map<String, dynamic> message) {
+    final status = message['status']?.toString().toLowerCase() ?? 'sent';
+    final isRead = status == 'read';
+    final isDelivered = status == 'delivered' || isRead;
+    final icon = isDelivered ? Icons.done_all_rounded : Icons.done_rounded;
+    final color = isRead ? const Color(0xFF53BDEB) : Colors.white70;
+    final label = isRead ? 'Read' : isDelivered ? 'Delivered' : 'Sent';
 
-    final isMine = sender == widget.currentUserId;
+    return Tooltip(
+      message: label,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 14, color: color),
+          const SizedBox(width: 2),
+          Text(label, style: TextStyle(fontSize: 9, color: color)),
+        ],
+      ),
+    );
+  }
 
-    final text = message['message']?.toString() ?? '';
+  Widget _buildBubble(Map<String, dynamic> message, bool isDark) {
+    final isMine = message['sender_id']?.toString() == _currentUserId;
+    final wasDeleted = message['deleted_for_everyone_at'] != null;
+    final text = wasDeleted
+        ? 'This message was deleted'
+        : (message['message']?.toString() ?? '');
+    final bubbleColor = isMine
+        ? const Color(0xFF075E54)
+        : (isDark ? const Color(0xFF263432) : Colors.white);
+    final textColor = isMine
+        ? Colors.white
+        : (isDark ? Colors.white : const Color(0xFF17211F));
 
     return Align(
       alignment: isMine ? Alignment.centerRight : Alignment.centerLeft,
       child: Container(
-        constraints: const BoxConstraints(maxWidth: 290),
-        margin: const EdgeInsets.only(left: 8, right: 8, bottom: 5),
-        padding: const EdgeInsets.fromLTRB(10, 7, 8, 6),
+        constraints: BoxConstraints(
+          maxWidth: MediaQuery.sizeOf(context).width * 0.78,
+        ),
+        margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        padding: const EdgeInsets.fromLTRB(13, 9, 10, 7),
         decoration: BoxDecoration(
-          color: isMine ? const Color(0xFFD9FDD3) : Colors.white,
+          color: bubbleColor,
           borderRadius: BorderRadius.only(
-            topLeft: const Radius.circular(10),
-            topRight: const Radius.circular(10),
-            bottomLeft: Radius.circular(isMine ? 10 : 2),
-            bottomRight: Radius.circular(isMine ? 2 : 10),
+            topLeft: const Radius.circular(17),
+            topRight: const Radius.circular(17),
+            bottomLeft: Radius.circular(isMine ? 17 : 5),
+            bottomRight: Radius.circular(isMine ? 5 : 17),
           ),
           boxShadow: [
             BoxShadow(
-              color: Colors.black.withValues(alpha: 0.04),
-              blurRadius: 2,
+              color: Colors.black.withValues(alpha: isDark ? 0.12 : 0.045),
+              blurRadius: 5,
+              offset: const Offset(0, 2),
             ),
           ],
         ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.end,
+        child: Column(
+          crossAxisAlignment: isMine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
           children: [
-            Flexible(
-              child: Text(
-                text,
-                style: const TextStyle(fontSize: 14, height: 1.3),
-              ),
-            ),
-            const SizedBox(width: 7),
+            if (message['reply_to_message_id'] != null)
+              _buildConversationQuote(message['reply_to_message_id'].toString(), isMine),
+            if (message['edited_at'] != null)
+              Text('(edited)', style: TextStyle(fontSize: 10, color: isMine ? Colors.white70 : Colors.grey.shade600)),
             Text(
-              _formatTime(message['created_at']),
-              style: TextStyle(fontSize: 9, color: Colors.grey.shade600),
+              text,
+              style: TextStyle(fontSize: 14.5, height: 1.38, color: textColor),
             ),
-            if (isMine) ...[
-              const SizedBox(width: 3),
-              Icon(
-                message['status'] == 'read' ? Icons.done_all : Icons.done,
-                size: 13,
-                color: message['status'] == 'read'
-                    ? const Color(0xFF53BDEB)
-                    : Colors.grey,
-              ),
-            ],
+            const SizedBox(height: 5),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  _formatTime(message['created_at']),
+                  style: TextStyle(
+                    fontSize: 10,
+                    color: isMine
+                        ? Colors.white70
+                        : (isDark ? Colors.white54 : Colors.grey.shade600),
+                  ),
+                ),
+                if (isMine) ...[
+                  const SizedBox(width: 7),
+                  _buildStatus(message),
+                ],
+                if (!wasDeleted)
+                  PopupMenuButton<String>(
+                    tooltip: 'Message options',
+                    padding: EdgeInsets.zero,
+                    iconSize: 17,
+                    icon: Icon(
+                      Icons.more_horiz,
+                      color: isMine ? Colors.white70 : (isDark ? Colors.white54 : Colors.grey.shade600),
+                    ),
+                    onSelected: (action) {
+                      if (action == 'reply') _replyToConversationMessage(message);
+                      if (action == 'edit') _editConversationMessage(message);
+                      if (action == 'for_me' || action == 'for_everyone') {
+                        _deleteTenantChatMessage(message, action);
+                      }
+                    },
+                    itemBuilder: (context) => [
+                      const PopupMenuItem(value: 'reply', child: Text('Reply')),
+                      if (isMine &&
+                          DateTime.tryParse(message['created_at']?.toString() ?? '') != null &&
+                          DateTime.now().toUtc().difference(DateTime.parse(message['created_at'].toString()).toUtc()) <= const Duration(minutes: 15))
+                        const PopupMenuItem(value: 'edit', child: Text('Edit')),
+                      const PopupMenuItem(
+                        value: 'for_me',
+                        child: Text('Delete for me'),
+                      ),
+                      if (isMine &&
+                          DateTime.tryParse(message['created_at']?.toString() ?? '') != null &&
+                          DateTime.now().toUtc().difference(
+                            DateTime.parse(message['created_at'].toString()).toUtc(),
+                          ) <= const Duration(minutes: 15))
+                        const PopupMenuItem(
+                          value: 'for_everyone',
+                          child: Text('Delete for everyone'),
+                        ),
+                    ],
+                  ),
+              ],
+            ),
           ],
         ),
       ),
     );
   }
 
-  Widget _buildInput() {
+  Widget _buildConversationQuote(String replyId, bool isMine) {
+    Map<String, dynamic>? original;
+    for (final item in _messages) {
+      if (item['id']?.toString() == replyId) { original = item; break; }
+    }
     return Container(
-      padding: const EdgeInsets.fromLTRB(8, 7, 8, 8),
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 7),
+      padding: const EdgeInsets.all(8),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: Colors.black.withValues(alpha: isMine ? 0.14 : 0.06),
+        borderRadius: BorderRadius.circular(8),
+        border: const Border(left: BorderSide(color: Color(0xFF128C7E), width: 3)),
+      ),
+      child: Text(original?['message']?.toString() ?? 'Original message',
+        maxLines: 2, overflow: TextOverflow.ellipsis,
+        style: TextStyle(fontSize: 12, color: isMine ? Colors.white70 : Colors.grey.shade700)),
+    );
+  }
+
+  Widget _buildReplyEditBanner() {
+    final target = _editingMessage ?? _replyingTo!;
+    final editing = _editingMessage != null;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 8),
+      color: Theme.of(context).colorScheme.surfaceContainerHighest,
+      child: Row(children: [
+        Icon(editing ? Icons.edit : Icons.reply, size: 18),
+        const SizedBox(width: 8),
+        Expanded(child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(editing ? 'Editing message' : 'Replying to message',
+              style: const TextStyle(fontWeight: FontWeight.bold)),
+            Text(target['message']?.toString() ?? '', maxLines: 1, overflow: TextOverflow.ellipsis),
+          ],
+        )),
+        IconButton(
+          tooltip: 'Cancel',
+          onPressed: () => setState(() {
+            _editingMessage = null;
+            _replyingTo = null;
+            _messageController.clear();
+          }),
+          icon: const Icon(Icons.close),
+        ),
+      ]),
+    );
+  }
+
+  Widget _buildComposer(bool isDark) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 9, 12, 10),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF151D1B) : Colors.white,
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.08),
-            blurRadius: 8,
+            color: Colors.black.withValues(alpha: 0.06),
+            blurRadius: 9,
             offset: const Offset(0, -2),
           ),
         ],
       ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          Expanded(
-            child: TextField(
-              controller: _messageController,
-              minLines: 1,
-              maxLines: 5,
-              textInputAction: TextInputAction.newline,
-              decoration: InputDecoration(
-                hintText: 'Type a message...',
-                filled: true,
-                fillColor: const Color(0xFFF2F3F5),
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 11,
-                ),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(24),
-                  borderSide: BorderSide.none,
-                ),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(24),
-                  borderSide: BorderSide.none,
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(24),
-                  borderSide: const BorderSide(color: Color(0xFF075E54)),
+      child: SafeArea(
+        top: false,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _messageController,
+                minLines: 1,
+                maxLines: 5,
+                textCapitalization: TextCapitalization.sentences,
+                textInputAction: TextInputAction.newline,
+                decoration: InputDecoration(
+                  hintText: 'Write a message...',
+                  filled: true,
+                  fillColor: isDark ? const Color(0xFF263432) : const Color(0xFFF2F5F4),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 17, vertical: 12),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(24),
+                    borderSide: BorderSide.none,
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(24),
+                    borderSide: BorderSide.none,
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(24),
+                    borderSide: const BorderSide(color: Color(0xFF128C7E)),
+                  ),
                 ),
               ),
-              onSubmitted: (_) => _sendMessage(),
             ),
-          ),
-          const SizedBox(width: 7),
-          Material(
-            color: const Color(0xFF075E54),
-            shape: const CircleBorder(),
-            child: InkWell(
-              customBorder: const CircleBorder(),
-              onTap: _sending ? null : _sendMessage,
-              child: Padding(
-                padding: const EdgeInsets.all(13),
-                child: _sending
-                    ? const SizedBox(
-                        height: 20,
-                        width: 20,
-                        child: CircularProgressIndicator(
-                          color: Colors.white,
-                          strokeWidth: 2,
-                        ),
-                      )
-                    : const Icon(Icons.send, color: Colors.white, size: 21),
+            const SizedBox(width: 9),
+            Material(
+              color: _sending ? const Color(0xFF6F918B) : const Color(0xFF075E54),
+              shape: const CircleBorder(),
+              child: InkWell(
+                customBorder: const CircleBorder(),
+                onTap: _sending ? null : _sendMessage,
+                child: Padding(
+                  padding: const EdgeInsets.all(13),
+                  child: _sending
+                      ? const SizedBox(
+                          height: 20,
+                          width: 20,
+                          child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+                        )
+                      : const Icon(Icons.send_rounded, color: Colors.white, size: 21),
+                ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final roleLabel = _isOwner
+        ? 'Property owner'
+        : _isLandlord
+            ? 'Landlord'
+            : _contactRole == 'tenant'
+                ? 'Tenant'
+                : 'Member';
+
     return Scaffold(
-      backgroundColor: const Color(0xFFEFE7DE),
+      backgroundColor: isDark ? const Color(0xFF101716) : const Color(0xFFF1F5F3),
       appBar: AppBar(
-        toolbarHeight: 58,
         elevation: 0,
         backgroundColor: const Color(0xFF075E54),
         foregroundColor: Colors.white,
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back),
-          onPressed: () => Navigator.pop(context),
-        ),
-        titleSpacing: 0,
+        titleSpacing: 4,
         title: Row(
           children: [
             CircleAvatar(
-              radius: 18,
+              radius: 19,
               backgroundColor: const Color(0xFF128C7E),
               child: Icon(
-                _isLandlord ? Icons.home_work_outlined : Icons.person_outline,
+                _isOwner
+                    ? Icons.apartment_rounded
+                    : _isLandlord
+                        ? Icons.home_work_outlined
+                        : Icons.person_outline_rounded,
                 color: Colors.white,
                 size: 20,
               ),
             ),
-            const SizedBox(width: 9),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  _contactName,
-                  style: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600,
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    _contactName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
                   ),
-                ),
-                Text(
-                  _isLandlord ? 'Landlord' : 'Tenant',
-                  style: const TextStyle(fontSize: 11, color: Colors.white70),
-                ),
-              ],
+                  Text(
+                    '$roleLabel • Private apartment chat',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 10, color: Colors.white70),
+                  ),
+                ],
+              ),
             ),
           ],
         ),
       ),
-      body: SafeArea(
-        child: Column(
-          children: [
-            Expanded(
-              child: _loading
-                  ? const Center(child: CircularProgressIndicator())
-                  : RefreshIndicator(
-                      onRefresh: _loadMessages,
-                      child: _messages.isEmpty
-                          ? ListView(
-                              physics: const AlwaysScrollableScrollPhysics(),
-                              children: const [
-                                SizedBox(height: 230),
-                                Center(
-                                  child: Text(
-                                    'No messages yet',
-                                    style: TextStyle(color: Colors.grey),
+      body: Column(
+        children: [
+          Expanded(
+            child: _loading
+                ? const Center(child: CircularProgressIndicator())
+                : _loadError != null
+                    ? Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.cloud_off_rounded, size: 42, color: Colors.grey),
+                              const SizedBox(height: 12),
+                              Text(_loadError!, textAlign: TextAlign.center),
+                              const SizedBox(height: 12),
+                              FilledButton.icon(
+                                onPressed: _loadMessages,
+                                icon: const Icon(Icons.refresh_rounded),
+                                label: const Text('Try again'),
+                              ),
+                            ],
+                          ),
+                        ),
+                      )
+                    : RefreshIndicator(
+                        onRefresh: _loadMessages,
+                        child: _messages.isEmpty
+                            ? ListView(
+                                physics: const AlwaysScrollableScrollPhysics(),
+                                children: const [
+                                  SizedBox(height: 190),
+                                  Icon(Icons.forum_outlined, size: 44, color: Colors.grey),
+                                  SizedBox(height: 12),
+                                  Center(child: Text('No messages yet', style: TextStyle(color: Colors.grey))),
+                                  SizedBox(height: 6),
+                                  Center(
+                                    child: Text(
+                                      'Send a message to start the conversation.',
+                                      style: TextStyle(color: Colors.grey, fontSize: 12),
+                                    ),
                                   ),
-                                ),
-                              ],
-                            )
-                          : ListView.builder(
-                              controller: _scrollController,
-                              physics: const AlwaysScrollableScrollPhysics(),
-                              padding: const EdgeInsets.only(top: 8, bottom: 8),
-                              itemCount: _messages.length,
-                              itemBuilder: (context, index) {
-                                return _buildBubble(_messages[index]);
-                              },
-                            ),
-                    ),
-            ),
-            _buildInput(),
-          ],
-        ),
+                                ],
+                              )
+                            : ListView.builder(
+                                controller: _scrollController,
+                                physics: const AlwaysScrollableScrollPhysics(),
+                                padding: const EdgeInsets.only(top: 12, bottom: 14),
+                                itemCount: _messages.length,
+                                itemBuilder: (context, index) =>
+                                    _buildBubble(_messages[index], isDark),
+                              ),
+                      ),
+          ),
+          if (_replyingTo != null || _editingMessage != null)
+            _buildReplyEditBanner(),
+          _buildComposer(isDark),
+        ],
       ),
     );
   }

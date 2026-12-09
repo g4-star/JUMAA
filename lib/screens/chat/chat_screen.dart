@@ -31,6 +31,8 @@ class _ChatScreenState extends State<ChatScreen> {
   String? _conversationId;
   bool _loading = true;
   bool _sending = false;
+  Message? _replyingTo;
+  Message? _editingMessage;
 
   String get _currentUserId {
     final id = _chatService.currentUserId;
@@ -116,14 +118,16 @@ class _ChatScreenState extends State<ChatScreen> {
     ) {
       if (!mounted) return;
 
-      final alreadyExists = _messages.any(
-        (existing) => existing.id == message.id,
-      );
-
-      if (alreadyExists) return;
-
       setState(() {
-        _messages.add(message);
+        final index = _messages.indexWhere(
+          (existing) => existing.id == message.id,
+        );
+        if (index < 0) {
+          _messages.add(message);
+        } else {
+          _messages[index] = message;
+        }
+        _messages.sort((a, b) => a.createdAt.compareTo(b.createdAt));
       });
 
       _scrollToBottom();
@@ -154,11 +158,36 @@ class _ChatScreenState extends State<ChatScreen> {
     });
 
     try {
-      await _chatService.sendMessage(
-        conversationId: conversationId,
-        receiverId: widget.landlordId,
-        message: text,
-      );
+      if (_editingMessage != null) {
+        await _chatService.editMessage(
+          messageId: _editingMessage!.id,
+          newMessage: text,
+        );
+        final index = _messages.indexWhere((item) => item.id == _editingMessage!.id);
+        if (index >= 0 && mounted) {
+          setState(() {
+            _messages[index] = Message(
+              id: _editingMessage!.id,
+              conversationId: _editingMessage!.conversationId,
+              senderId: _editingMessage!.senderId,
+              content: text,
+              contentType: _editingMessage!.contentType,
+              createdAt: _editingMessage!.createdAt,
+              deletedForEveryone: false,
+              replyToMessageId: _editingMessage!.replyToMessageId,
+              editedAt: DateTime.now(),
+            );
+          });
+        }
+      } else {
+        await _chatService.sendMessage(
+          conversationId: conversationId,
+          receiverId: widget.landlordId,
+          message: text,
+          replyToMessageId: _replyingTo?.id,
+        );
+      }
+      if (mounted) setState(() { _replyingTo = null; _editingMessage = null; });
     } catch (e) {
       if (!mounted) return;
 
@@ -176,6 +205,74 @@ class _ChatScreenState extends State<ChatScreen> {
           _sending = false;
         });
       }
+    }
+  }
+
+  void _replyToMessage(Message message) {
+    setState(() {
+      _editingMessage = null;
+      _replyingTo = message;
+      _messageController.clear();
+    });
+  }
+
+  void _editMessage(Message message) {
+    setState(() {
+      _replyingTo = null;
+      _editingMessage = message;
+      _messageController.text = message.content;
+    });
+  }
+
+  Future<void> _deleteMessage(Message message, String scope) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Delete message?'),
+        content: Text(
+          scope == 'for_everyone'
+              ? 'Delete this message for both people? This is available for 15 minutes after sending.'
+              : 'Remove this message from your view only?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      await _chatService.deleteMessage(messageId: message.id, scope: scope);
+      if (!mounted) return;
+      setState(() {
+        if (scope == 'for_me') {
+          _messages.removeWhere((item) => item.id == message.id);
+        } else {
+          final index = _messages.indexWhere((item) => item.id == message.id);
+          if (index >= 0) {
+            _messages[index] = Message(
+              id: message.id,
+              conversationId: message.conversationId,
+              senderId: message.senderId,
+              content: 'This message was deleted',
+              contentType: message.contentType,
+              createdAt: message.createdAt,
+              deletedForEveryone: true,
+            );
+          }
+        }
+      });
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not delete message: $e')),
+      );
     }
   }
 
@@ -235,7 +332,44 @@ class _ChatScreenState extends State<ChatScreen> {
                     },
                   ),
           ),
+          if (_replyingTo != null || _editingMessage != null)
+            _buildReplyEditBanner(isDark),
           _buildMessageInput(isDark),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildReplyEditBanner(bool isDark) {
+    final target = _editingMessage ?? _replyingTo!;
+    final editing = _editingMessage != null;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+      color: isDark ? Colors.grey.shade900 : Colors.grey.shade100,
+      child: Row(
+        children: [
+          Icon(editing ? Icons.edit : Icons.reply, size: 18),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(editing ? 'Editing message' : 'Replying to message',
+                    style: const TextStyle(fontWeight: FontWeight.bold)),
+                Text(target.content, maxLines: 1, overflow: TextOverflow.ellipsis),
+              ],
+            ),
+          ),
+          IconButton(
+            tooltip: 'Cancel',
+            onPressed: () => setState(() {
+              _replyingTo = null;
+              _editingMessage = null;
+              _messageController.clear();
+            }),
+            icon: const Icon(Icons.close),
+          ),
         ],
       ),
     );
@@ -325,6 +459,13 @@ class _ChatScreenState extends State<ChatScreen> {
               ? CrossAxisAlignment.end
               : CrossAxisAlignment.start,
           children: [
+            if (message.replyToMessageId != null)
+              _buildQuotedMessage(message.replyToMessageId!, isMe),
+            if (message.editedAt != null)
+              const Padding(
+                padding: EdgeInsets.only(bottom: 3),
+                child: Text('(edited)', style: TextStyle(color: Colors.white70, fontSize: 10)),
+              ),
             Text(
               message.content,
               style: TextStyle(
@@ -338,15 +479,79 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             ),
             const SizedBox(height: 4),
-            Text(
-              _formatTime(message.createdAt),
-              style: TextStyle(
-                color: isMe ? Colors.white70 : Colors.grey.shade500,
-                fontSize: 10,
-              ),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  _formatTime(message.createdAt),
+                  style: TextStyle(
+                    color: isMe ? Colors.white70 : Colors.grey.shade500,
+                    fontSize: 10,
+                  ),
+                ),
+                if (!message.deletedForEveryone)
+                  PopupMenuButton<String>(
+                    tooltip: 'Message options',
+                    padding: EdgeInsets.zero,
+                    iconSize: 17,
+                    icon: Icon(
+                      Icons.more_horiz,
+                      color: isMe ? Colors.white70 : Colors.grey.shade500,
+                    ),
+                    onSelected: (action) {
+                      if (action == 'reply') _replyToMessage(message);
+                      if (action == 'edit') _editMessage(message);
+                      if (action == 'for_me' || action == 'for_everyone') {
+                        _deleteMessage(message, action);
+                      }
+                    },
+                    itemBuilder: (context) => [
+                      const PopupMenuItem(value: 'reply', child: Text('Reply')),
+                      if (isMe &&
+                          !message.deletedForEveryone &&
+                          DateTime.now().toUtc().difference(message.createdAt.toUtc()) <= const Duration(minutes: 15))
+                        const PopupMenuItem(value: 'edit', child: Text('Edit')),
+                      const PopupMenuItem(
+                        value: 'for_me',
+                        child: Text('Delete for me'),
+                      ),
+                      if (isMe &&
+                          DateTime.now().toUtc().difference(
+                                message.createdAt.toUtc(),
+                              ) <= const Duration(minutes: 15))
+                        const PopupMenuItem(
+                          value: 'for_everyone',
+                          child: Text('Delete for everyone'),
+                        ),
+                    ],
+                  ),
+              ],
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildQuotedMessage(String replyId, bool isMe) {
+    Message? original;
+    for (final item in _messages) {
+      if (item.id == replyId) { original = item; break; }
+    }
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 7),
+      padding: const EdgeInsets.all(8),
+      decoration: BoxDecoration(
+        color: isMe ? Colors.black.withValues(alpha: 0.14) : Colors.black.withValues(alpha: 0.06),
+        borderRadius: BorderRadius.circular(8),
+        border: Border(left: BorderSide(color: isMe ? Colors.white70 : Theme.of(context).colorScheme.primary, width: 3)),
+      ),
+      child: Text(
+        original?.content ?? 'Original message',
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(fontSize: 12, color: isMe ? Colors.white70 : Theme.of(context).colorScheme.onSurfaceVariant),
       ),
     );
   }
