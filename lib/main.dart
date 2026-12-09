@@ -546,6 +546,14 @@ class _OpenNestAuthGateState extends State<OpenNestAuthGate> {
 
   Future<void> _checkLogin() async {
     try {
+      // Clear plaintext landlord passwords saved by older app versions.
+      final legacyPrefs = await SharedPreferences.getInstance();
+      final legacyLandlordCount =
+          legacyPrefs.getInt('landlord_count') ?? 0;
+      for (var i = 0; i < legacyLandlordCount; i++) {
+        await legacyPrefs.remove('landlord_${i}_password');
+      }
+
       // ----------------------------------------------------------
       // CHECK FIRST-LAUNCH PERMISSIONS BEFORE AUTHENTICATION
       // ----------------------------------------------------------
@@ -8704,10 +8712,8 @@ class OpenNestStore {
       await prefs.setString('landlord_${i}_fullName', landlord.fullName);
       await prefs.setString('landlord_${i}_email', landlord.email);
       await prefs.setString('landlord_${i}_phone', landlord.phone);
-      await prefs.setString(
-        'landlord_${i}_password',
-        landlord.temporaryPassword,
-      );
+      // Do not persist temporary or permanent passwords on the device.
+      await prefs.remove('landlord_${i}_password');
       await prefs.setBool(
         'landlord_${i}_mustReset',
         landlord.mustResetPassword,
@@ -11684,7 +11690,7 @@ class _LandlordResetPasswordPageState extends State<LandlordResetPasswordPage> {
         );
       }
 
-      widget.landlord.temporaryPassword = password;
+      widget.landlord.temporaryPassword = '';
       widget.landlord.mustResetPassword = false;
 
       await OpenNestStore.saveLandlords();
