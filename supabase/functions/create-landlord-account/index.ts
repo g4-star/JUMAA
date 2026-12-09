@@ -400,6 +400,7 @@ Deno.serve(async (req) => {
     // ----------------------------------------------------------
     const safeName = escapeHtml(body.full_name);
     const safeEmail = escapeHtml(email);
+    const safePhone = escapeHtml(phone);
     const safePassword = escapeHtml(temporaryPassword);
     const safeProperty = escapeHtml(
       body.property_name || 'Your assigned property',
@@ -469,7 +470,8 @@ Deno.serve(async (req) => {
 
     <p><strong>Property:</strong> ${safeProperty}</p>
 
-    <p><strong>Email:</strong> ${safeEmail}</p>
+    <p><strong>Email login:</strong> ${safeEmail}</p>
+    <p><strong>Phone login:</strong> ${safePhone}</p>
 
     <div style="background:#E8F3EF;padding:20px;border-radius:12px;margin:20px 0;">
       <p style="margin:0 0 8px;"><strong>Temporary password</strong></p>
@@ -479,8 +481,9 @@ Deno.serve(async (req) => {
     </div>
 
     <p>
-      Use this temporary password to sign in to JUMAA.
-      You will be required to create a new password after signing in.
+      Sign in to JUMAA using either your email address or your phone number
+      shown above, together with this temporary password. You will be required
+      to create a new password after your first sign-in.
     </p>
 
     <p>Please keep your login credentials secure.</p>
