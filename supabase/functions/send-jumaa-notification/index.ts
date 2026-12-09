@@ -151,7 +151,6 @@ async function sendFcmNotification(
             notification: {
               channel_id: "jumaa_alerts",
               sound: "default",
-              default_sound: true,
             },
           },
           apns: {
