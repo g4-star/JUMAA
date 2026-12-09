@@ -239,7 +239,7 @@ create or replace function public.guard_message_insert()
 returns trigger
 language plpgsql
 set search_path = public, pg_temp
-as $
+as $$
 begin
   if auth.uid() is not null then
     if new.sender_id <> auth.uid()
@@ -255,7 +255,7 @@ begin
   end if;
   return new;
 end;
-$;
+$$;
 
 drop trigger if exists guard_message_insert on public.messages;
 create trigger guard_message_insert
