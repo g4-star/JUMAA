@@ -1338,7 +1338,6 @@ class _LandlordChatPageState extends State<LandlordChatPage> {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Scaffold(
       appBar: AppBar(
         title: Column(
