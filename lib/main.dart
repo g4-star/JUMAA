@@ -19471,6 +19471,8 @@ class _ChatListScreenState extends State<ChatListScreen> {
 
   final List<Map<String, dynamic>> _contacts = [];
   final List<Map<String, dynamic>> _conversations = [];
+  RealtimeChannel? _inboxChannel;
+  bool _refreshingInbox = false;
 
   String get _currentUserId =>
       OpenNestStore.supabase.auth.currentUser?.id ?? '';
@@ -19489,7 +19491,49 @@ class _ChatListScreenState extends State<ChatListScreen> {
   @override
   void initState() {
     super.initState();
+    _subscribeToInboxUpdates();
     _loadMessagingData();
+  }
+
+  void _subscribeToInboxUpdates() {
+    if (_currentUserId.isEmpty) return;
+    _inboxChannel = OpenNestStore.supabase
+        .channel('jumaa_inbox_' + _currentUserId)
+        .onPostgresChanges(
+          event: PostgresChangeEvent.insert,
+          schema: 'public',
+          table: 'messages',
+          callback: (payload) {
+            final row = payload.newRecord;
+            if (row['sender_id']?.toString() == _currentUserId ||
+                row['receiver_id']?.toString() == _currentUserId) {
+              unawaited(_refreshInbox());
+            }
+          },
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.update,
+          schema: 'public',
+          table: 'messages',
+          callback: (payload) {
+            final row = payload.newRecord;
+            if (row['sender_id']?.toString() == _currentUserId ||
+                row['receiver_id']?.toString() == _currentUserId) {
+              unawaited(_refreshInbox());
+            }
+          },
+        )
+        .subscribe();
+  }
+
+  Future<void> _refreshInbox() async {
+    if (!mounted || _refreshingInbox) return;
+    _refreshingInbox = true;
+    try {
+      await _loadMessagingData();
+    } finally {
+      _refreshingInbox = false;
+    }
   }
 
   Future<void> _loadMessagingData() async {
@@ -19934,6 +19978,15 @@ class _ChatListScreenState extends State<ChatListScreen> {
 
     return '${local.hour.toString().padLeft(2, '0')}:'
         '${local.minute.toString().padLeft(2, '0')}';
+  }
+
+  @override
+  void dispose() {
+    final channel = _inboxChannel;
+    if (channel != null) {
+      unawaited(OpenNestStore.supabase.removeChannel(channel));
+    }
+    super.dispose();
   }
 
   @override
