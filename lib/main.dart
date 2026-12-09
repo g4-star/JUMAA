@@ -20093,12 +20093,19 @@ class _ChatListScreenState extends State<ChatListScreen> {
                               ? 'Owner'
                               : 'Tenant';
 
+                          final propertyName =
+                              contact['property_name']?.toString() ?? '';
+                          final latestText =
+                              latestMessage?['message']?.toString() ?? 'Message';
                           final subtitle = hasMessage
-                              ? latestMessage['message']?.toString() ??
-                                    'Message'
+                              ? propertyName.isNotEmpty
+                                  ? '$propertyName · $latestText'
+                                  : latestText
                               : canChat
-                              ? 'Tap to start chatting'
-                              : 'Messaging unavailable';
+                                  ? propertyName.isNotEmpty
+                                      ? 'Property · $propertyName'
+                                      : 'Tap to start chatting'
+                                  : 'Messaging unavailable';
 
                           return Column(
                             children: [
