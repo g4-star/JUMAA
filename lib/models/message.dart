@@ -5,6 +5,7 @@ class Message {
   final String content;
   final String contentType; // 'text', 'image', 'system'
   final DateTime createdAt;
+  final bool deletedForEveryone;
 
   Message({
     required this.id,
@@ -13,6 +14,7 @@ class Message {
     required this.content,
     this.contentType = 'text',
     required this.createdAt,
+    this.deletedForEveryone = false,
   });
 
   factory Message.fromMap(Map<String, dynamic> map) {
@@ -23,6 +25,7 @@ class Message {
       content: map['content'] as String? ?? '',
       contentType: map['content_type'] as String? ?? 'text',
       createdAt: DateTime.parse(map['created_at'] as String),
+      deletedForEveryone: map['deleted_for_everyone_at'] != null,
     );
   }
 
@@ -34,6 +37,7 @@ class Message {
       'content': content,
       'content_type': contentType,
       'created_at': createdAt.toIso8601String(),
+      if (deletedForEveryone) 'deleted_for_everyone_at': createdAt.toIso8601String(),
     };
   }
 }
