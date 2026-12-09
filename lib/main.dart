@@ -20625,7 +20625,7 @@ class _TenantChatConversationScreenState
           .from('messages')
           .select(
             'id, sender_id, receiver_id, conversation_id, message, status, '
-            'created_at, delivered_at, read_at',
+            'created_at, delivered_at, read_at, deleted_for_everyone_at',
           )
           .eq('conversation_id', widget.conversationId)
           .order('created_at', ascending: true);
@@ -20764,6 +20764,64 @@ class _TenantChatConversationScreenState
     }
   }
 
+  Future<void> _deleteTenantChatMessage(
+    Map<String, dynamic> message,
+    String scope,
+  ) async {
+    final messageId = message['id']?.toString() ?? '';
+    if (messageId.isEmpty) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Delete message?'),
+        content: Text(
+          scope == 'for_everyone'
+              ? 'Delete this message for both people? This can only be done within 15 minutes of sending.'
+              : 'Remove this message from your view only?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      await _supabase.rpc(
+        'delete_chat_message',
+        params: {'p_message_id': messageId, 'p_scope': scope},
+      );
+      if (!mounted) return;
+      if (scope == 'for_me') {
+        setState(() {
+          _messages.removeWhere((item) => item['id']?.toString() == messageId);
+        });
+      } else {
+        setState(() {
+          final index = _messages.indexWhere((item) => item['id']?.toString() == messageId);
+          if (index >= 0) {
+            _messages[index] = {
+              ..._messages[index],
+              'message': 'This message was deleted',
+              'deleted_for_everyone_at': DateTime.now().toUtc().toIso8601String(),
+            };
+          }
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not delete message: $e')),
+      );
+    }
+  }
+
   void _scrollToBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!_scrollController.hasClients) return;
@@ -20808,7 +20866,10 @@ class _TenantChatConversationScreenState
 
   Widget _buildBubble(Map<String, dynamic> message, bool isDark) {
     final isMine = message['sender_id']?.toString() == _currentUserId;
-    final text = message['message']?.toString() ?? '';
+    final wasDeleted = message['deleted_for_everyone_at'] != null;
+    final text = wasDeleted
+        ? 'This message was deleted'
+        : (message['message']?.toString() ?? '');
     final bubbleColor = isMine
         ? const Color(0xFF075E54)
         : (isDark ? const Color(0xFF263432) : Colors.white);
@@ -20864,6 +20925,32 @@ class _TenantChatConversationScreenState
                   const SizedBox(width: 7),
                   _buildStatus(message),
                 ],
+                if (!wasDeleted)
+                  PopupMenuButton<String>(
+                    tooltip: 'Message options',
+                    padding: EdgeInsets.zero,
+                    iconSize: 17,
+                    icon: Icon(
+                      Icons.more_horiz,
+                      color: isMine ? Colors.white70 : (isDark ? Colors.white54 : Colors.grey.shade600),
+                    ),
+                    onSelected: (scope) => _deleteTenantChatMessage(message, scope),
+                    itemBuilder: (context) => [
+                      const PopupMenuItem(
+                        value: 'for_me',
+                        child: Text('Delete for me'),
+                      ),
+                      if (isMine &&
+                          DateTime.tryParse(message['created_at']?.toString() ?? '') != null &&
+                          DateTime.now().toUtc().difference(
+                            DateTime.parse(message['created_at'].toString()).toUtc(),
+                          ) <= const Duration(minutes: 15))
+                        const PopupMenuItem(
+                          value: 'for_everyone',
+                          child: Text('Delete for everyone'),
+                        ),
+                    ],
+                  ),
               ],
             ),
           ],
