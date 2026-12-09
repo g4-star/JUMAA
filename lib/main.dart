@@ -12438,7 +12438,6 @@ class _SettingsPageState extends State<SettingsPage> {
   bool _isApartmentOwner = false;
   String selectedLanguage = 'English';
   List<Map<String, dynamic>> _pendingTenantDeletionRequests = [];
-  bool _loadingTenantDeletionRequests = false;
 
   String managerName = 'Apartment Manager';
   String managerRole = 'Administrator';
@@ -12815,7 +12814,6 @@ class _SettingsPageState extends State<SettingsPage> {
   Future<void> _loadTenantDeletionRequests() async {
     final userId = Supabase.instance.client.auth.currentUser?.id;
     if (userId == null || widget.tenantProfile == null) return;
-    if (mounted) setState(() => _loadingTenantDeletionRequests = true);
     try {
       final rows = await Supabase.instance.client
           .from('tenant_account_deletion_requests')
@@ -12827,11 +12825,9 @@ class _SettingsPageState extends State<SettingsPage> {
       setState(() {
         _pendingTenantDeletionRequests =
             rows.map((row) => Map<String, dynamic>.from(row)).toList();
-        _loadingTenantDeletionRequests = false;
       });
     } catch (e) {
       debugPrint('TENANT DELETION REQUEST LOAD ERROR: $e');
-      if (mounted) setState(() => _loadingTenantDeletionRequests = false);
     }
   }
 
