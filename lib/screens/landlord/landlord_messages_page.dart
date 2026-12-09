@@ -69,7 +69,7 @@ class _LandlordMessagesPageState extends State<LandlordMessagesPage> {
   void _subscribeToInboxUpdates() {
     if (_currentUserId.isEmpty) return;
     _inboxChannel = _supabase
-        .channel('jumaa_landlord_inbox_' + _currentUserId)
+        .channel('jumaa_landlord_inbox_$_currentUserId')
         .onPostgresChanges(
           event: PostgresChangeEvent.insert,
           schema: 'public',
@@ -839,7 +839,7 @@ class _LandlordChatPageState extends State<LandlordChatPage> {
     }
 
     _messageChannel = _supabase
-        .channel('jumaa_landlord_chat_' + conversationId + '_' + _currentUserId)
+        .channel('jumaa_landlord_chat_${conversationId}_$_currentUserId')
         .onPostgresChanges(
           event: PostgresChangeEvent.insert,
           schema: 'public',
@@ -1237,7 +1237,7 @@ class _LandlordChatPageState extends State<LandlordChatPage> {
                 const SizedBox(height: 12),
                 Center(
                   child: Text(
-                    'Start a conversation with ' + widget.contact.name + '.',
+                    'Start a conversation with ${widget.contact.name}.',
                     textAlign: TextAlign.center,
                     style: TextStyle(color: Colors.grey.shade600),
                   ),
@@ -1350,7 +1350,7 @@ class _LandlordChatPageState extends State<LandlordChatPage> {
               widget.contact.type == 'Owner'
                   ? 'Property Owner'
                   : widget.contact.unitId.isNotEmpty
-                      ? 'Tenant • Unit ' + widget.contact.unitId
+                      ? 'Tenant • Unit ${widget.contact.unitId}'
                       : 'Tenant',
               style: const TextStyle(fontSize: 12),
             ),
