@@ -25,7 +25,8 @@ class _LandlordBookingPageState extends State<LandlordBookingPage> {
   void initState() {
     super.initState();
 
-_loadBookings();
+
+    _loadBookings();
   }
 
   Future<void> _loadBookings() async {
@@ -39,7 +40,8 @@ _loadBookings();
     try {
       final userId = _supabase.auth.currentUser?.id;
 
-if (userId == null) {
+
+      if (userId == null) {
         throw Exception('You must be logged in to view bookings.');
       }
 
@@ -54,7 +56,8 @@ if (userId == null) {
           .select('id, name')
           .eq('landlord_id', userId);
 
-if (properties.isEmpty) {
+
+      if (properties.isEmpty) {
         if (!mounted) return;
 
         setState(() {
@@ -68,7 +71,9 @@ if (properties.isEmpty) {
       final propertyIds = properties
           .map((row) => row['id'].toString())
           .toList();
-final response = await _supabase
+
+
+      final response = await _supabase
           .from('booking_requests')
           .select('''
             id,
@@ -85,7 +90,8 @@ final response = await _supabase
           .inFilter('property_id', propertyIds)
           .order('created_at', ascending: false);
 
-// Booking retention rule:
+
+      // Booking retention rule:
       // - Pending bookings remain visible until a decision is made.
       // - Approved/rejected bookings remain visible for 4 days
       //   from their last status update.
@@ -120,7 +126,9 @@ final response = await _supabase
         // Preserve any unexpected status rather than hiding it.
         return true;
       }).toList();
-if (!mounted) return;
+
+
+      if (!mounted) return;
 
       setState(() {
         _bookings = filteredBookings;
@@ -232,7 +240,9 @@ if (!mounted) return;
                 .eq('id', tenantId)
                 .select('id, property_id, unit_id, account_status')
                 .maybeSingle();
-if (updatedTenant == null) {
+
+
+            if (updatedTenant == null) {
               throw Exception(
                 'Tenant account exists, but the tenant could not be '
                 'assigned to the approved property and unit.',
@@ -251,10 +261,12 @@ if (updatedTenant == null) {
                   .update({'status': 'occupied'})
                   .eq('id', unitId)
                   .select('id, status');
-if (updatedUnits.isEmpty) {
-}
+
+
+              if (updatedUnits.isEmpty) {
+              }
             } else {
-}
+            }
 
             if (!mounted) return;
 
@@ -376,10 +388,12 @@ if (updatedUnits.isEmpty) {
               .update({'status': 'occupied'})
               .eq('id', unitId)
               .select('id, status');
-if (updatedUnits.isEmpty) {
-}
+
+
+          if (updatedUnits.isEmpty) {
+          }
         } else {
-}
+        }
 
         // ----------------------------------------------------------
         // 7. Send the booking approval notification.
