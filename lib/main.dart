@@ -8518,6 +8518,9 @@ class OpenNestStore {
     owners.clear();
 
     for (int i = 0; i < count; i++) {
+      // Remove passwords saved by older JUMAA versions. Owner authentication
+      // is handled exclusively by Supabase Auth.
+      await prefs.remove('owner_${i}_password');
       final email = prefs.getString('owner_${i}_email');
 
       if (email == null || email.isEmpty) {
@@ -8532,7 +8535,6 @@ class OpenNestStore {
           fullName: prefs.getString('owner_${i}_fullName') ?? '',
           email: email,
           phone: prefs.getString('owner_${i}_phone') ?? '',
-          password: prefs.getString('owner_${i}_password') ?? '',
           propertyName: prefs.getString('owner_${i}_propertyName') ?? '',
           location: prefs.getString('owner_${i}_location') ?? '',
           units: prefs.getString('owner_${i}_units') ?? '',
@@ -8550,11 +8552,12 @@ class OpenNestStore {
     for (int i = 0; i < owners.length; i++) {
       final owner = owners[i];
 
+      // Clear any plaintext password left by earlier app versions.
+      await prefs.remove('owner_${i}_password');
       await prefs.setString('owner_${i}_id', owner.id);
       await prefs.setString('owner_${i}_fullName', owner.fullName);
       await prefs.setString('owner_${i}_email', owner.email);
       await prefs.setString('owner_${i}_phone', owner.phone);
-      await prefs.setString('owner_${i}_password', owner.password);
       await prefs.setString('owner_${i}_propertyName', owner.propertyName);
       await prefs.setString('owner_${i}_location', owner.location);
       await prefs.setString('owner_${i}_units', owner.units);
@@ -15497,7 +15500,6 @@ class _RegisterApartmentPageState extends State<RegisterApartmentPage> {
         fullName: ownerName,
         email: email,
         phone: phone,
-        password: password,
         propertyName: propertyName,
         location: location,
         units: _unitsController.text.trim(),
