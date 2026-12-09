@@ -12438,6 +12438,7 @@ class _SettingsPageState extends State<SettingsPage> {
   bool _isApartmentOwner = false;
   String selectedLanguage = 'English';
   List<Map<String, dynamic>> _pendingTenantDeletionRequests = [];
+  RealtimeChannel? _tenantDeletionChannel;
 
   String managerName = 'Apartment Manager';
   String managerRole = 'Administrator';
@@ -12496,6 +12497,40 @@ class _SettingsPageState extends State<SettingsPage> {
     _loadTenantSettingsIdentity();
     _loadOwnerRole();
     _loadTenantDeletionRequests();
+    _subscribeToTenantDeletionRequests();
+  }
+
+  void _subscribeToTenantDeletionRequests() {
+    final userId = Supabase.instance.client.auth.currentUser?.id;
+    if (userId == null || widget.tenantProfile == null) return;
+    _tenantDeletionChannel = Supabase.instance.client
+        .channel('tenant_deletion_requests_$userId')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.insert,
+          schema: 'public',
+          table: 'tenant_account_deletion_requests',
+          callback: (payload) {
+            final row = Map<String, dynamic>.from(payload.newRecord);
+            if (row['tenant_auth_user_id']?.toString() != userId ||
+                row['status']?.toString() != 'pending_tenant_confirmation') {
+              return;
+            }
+            unawaited(_loadTenantDeletionRequests());
+            if (mounted) {
+              unawaited(_reviewTenantDeletionRequest(row));
+            }
+          },
+        )
+        .subscribe();
+  }
+
+  @override
+  void dispose() {
+    final channel = _tenantDeletionChannel;
+    if (channel != null) {
+      unawaited(Supabase.instance.client.removeChannel(channel));
+    }
+    super.dispose();
   }
 
   Future<void> _loadOwnerRole() async {
