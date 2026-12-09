@@ -13026,13 +13026,14 @@ class _SettingsPageState extends State<SettingsPage> {
 
     try {
       final client = Supabase.instance.client;
-      if ((user.email ?? '').isNotEmpty) {
-        await client.auth.signInWithPassword(email: user.email!, password: password);
-      } else if ((user.phone ?? '').isNotEmpty) {
-        await client.auth.signInWithPassword(phone: user.phone!, password: password);
-      } else {
+      final loginIdentifier = (user.email ?? '').isNotEmpty
+          ? user.email!
+          : (user.phone ?? '');
+      if (loginIdentifier.isEmpty) {
         throw Exception('This account has no email or phone login to verify.');
       }
+      // Reuse JUMAA's normal email/phone authentication path for re-verification.
+      await _signInWithEmailOrPhone(loginIdentifier, password);
 
       final requestId = await client.rpc(
         'request_own_tenant_account_deletion',
