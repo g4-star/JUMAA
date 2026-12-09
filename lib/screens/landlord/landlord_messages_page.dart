@@ -1049,6 +1049,10 @@ class _LandlordChatPageState extends State<LandlordChatPage> {
   Future<void> _sendMessage() async {
     final text = _messageController.text.trim();
     if (text.isEmpty || _sending) return;
+    if (_editingMessage != null) {
+      await _saveLandlordMessageEdit(text);
+      return;
+    }
 
     if (_currentUserId.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1226,6 +1230,26 @@ class _LandlordChatPageState extends State<LandlordChatPage> {
     });
   }
 
+  Widget _buildLandlordQuotedMessage(String replyId, bool isMine) {
+    ChatMessage? original;
+    for (final item in _messages) {
+      if (item.id == replyId) { original = item; break; }
+    }
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 7),
+      padding: const EdgeInsets.all(8),
+      decoration: BoxDecoration(
+        color: isMine ? Colors.black.withValues(alpha: 0.14) : Theme.of(context).colorScheme.surface,
+        borderRadius: BorderRadius.circular(8),
+        border: Border(left: BorderSide(color: Theme.of(context).colorScheme.primary, width: 3)),
+      ),
+      child: Text(original?.message ?? 'Original message',
+        maxLines: 2, overflow: TextOverflow.ellipsis,
+        style: TextStyle(fontSize: 12, color: isMine ? Colors.white70 : Theme.of(context).colorScheme.onSurfaceVariant)),
+    );
+  }
+
   String _formatTime(DateTime dateTime) {
     final local = dateTime.toLocal();
     final hour = local.hour % 12 == 0 ? 12 : local.hour % 12;
@@ -1249,6 +1273,39 @@ class _LandlordChatPageState extends State<LandlordChatPage> {
           Icon(icon, size: 14, color: color),
           const SizedBox(width: 2),
           Text(label, style: TextStyle(fontSize: 9, color: color)),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildReplyEditBanner() {
+    final target = _editingMessage ?? _replyingTo!;
+    final editing = _editingMessage != null;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+      color: Theme.of(context).colorScheme.surfaceContainerHighest,
+      child: Row(
+        children: [
+          Icon(editing ? Icons.edit : Icons.reply, size: 18),
+          const SizedBox(width: 9),
+          Expanded(child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(editing ? 'Editing message' : 'Replying to message',
+                  style: const TextStyle(fontWeight: FontWeight.bold)),
+              Text(target.message, maxLines: 1, overflow: TextOverflow.ellipsis),
+            ],
+          )),
+          IconButton(
+            tooltip: 'Cancel',
+            onPressed: () => setState(() {
+              _replyingTo = null;
+              _editingMessage = null;
+              _messageController.clear();
+            }),
+            icon: const Icon(Icons.close),
+          ),
         ],
       ),
     );
@@ -1327,6 +1384,8 @@ class _LandlordChatPageState extends State<LandlordChatPage> {
                       crossAxisAlignment:
                           isMine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
                       children: [
+                        if (message.replyToMessageId != null)
+                          _buildLandlordQuotedMessage(message.replyToMessageId!, isMine),
                         Text(
                           message.message,
                           style: TextStyle(
@@ -1363,9 +1422,19 @@ class _LandlordChatPageState extends State<LandlordChatPage> {
                                       ? Colors.white70
                                       : (isDark ? Colors.white54 : Colors.grey.shade600),
                                 ),
-                                onSelected: (scope) =>
-                                    _deleteLandlordChatMessage(message, scope),
+                                onSelected: (action) {
+                                  if (action == 'reply') _replyToLandlordMessage(message);
+                                  if (action == 'edit') _editLandlordMessage(message);
+                                  if (action == 'for_me' || action == 'for_everyone') {
+                                    _deleteLandlordChatMessage(message, action);
+                                  }
+                                },
                                 itemBuilder: (context) => [
+                                  const PopupMenuItem(value: 'reply', child: Text('Reply')),
+                                  if (isMine &&
+                                      message.message != 'This message was deleted' &&
+                                      DateTime.now().toUtc().difference(message.createdAt.toUtc()) <= const Duration(minutes: 15))
+                                    const PopupMenuItem(value: 'edit', child: Text('Edit')),
                                   const PopupMenuItem(
                                     value: 'for_me',
                                     child: Text('Delete for me'),
@@ -1421,6 +1490,8 @@ class _LandlordChatPageState extends State<LandlordChatPage> {
       body: Column(
         children: [
           Expanded(child: _buildMessagesBody()),
+          if (_replyingTo != null || _editingMessage != null)
+            _buildReplyEditBanner(),
           SafeArea(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
