@@ -19621,61 +19621,46 @@ class _ChatListScreenState extends State<ChatListScreen> {
         );
 
         if (properties.isNotEmpty) {
-          // The current owner dashboard is property-focused.
-          // Keep the first owned property as the default chat property.
           _ownerPropertyId = properties.first['id']?.toString();
 
-          final landlordIds = properties
-              .map((property) => property['landlord_id']?.toString() ?? '')
-              .where((id) => id.isNotEmpty)
-              .toSet()
-              .toList();
+          // Use the same database-approved contact directory as every other
+          // role so stale landlord assignments are never shown as chat targets.
+          for (final property in properties) {
+            final propertyId = property['id']?.toString() ?? '';
+            if (propertyId.isEmpty) continue;
 
-          debugPrint('OWNER MESSAGES: landlord IDs = $landlordIds');
+            final propertyName = property['name']?.toString() ?? 'Property';
+            final response = await OpenNestStore.supabase.rpc(
+              'get_messaging_contacts',
+              params: {'p_property_id': propertyId},
+            );
 
-          if (landlordIds.isNotEmpty) {
-            final landlordRows = await OpenNestStore.supabase
-                .from('landlords')
-                .select('id, full_name, email, phone')
-                .inFilter('id', landlordIds);
+            for (final row in response) {
+              final contact = Map<String, dynamic>.from(row);
+              final profileId = contact['profile_id']?.toString() ?? '';
+              final contactRole =
+                  contact['role']?.toString().trim().toLowerCase() ?? '';
 
-            for (final property in properties) {
-              final landlordId = property['landlord_id']?.toString() ?? '';
-
-              if (landlordId.isEmpty) continue;
-
-              final matchingLandlords = landlordRows.where(
-                (row) => row['id']?.toString() == landlordId,
-              );
-
-              for (final row in matchingLandlords) {
-                final propertyId = property['id']?.toString() ?? '';
-
-                final propertyName = property['name']?.toString() ?? 'Property';
-
-                final landlordName = row['full_name']?.toString() ?? 'Landlord';
-
-                _contacts.add({
-                  'id': landlordId,
-                  'profile_id': landlordId,
-                  'name': landlordName,
-                  'email': row['email']?.toString() ?? '',
-                  'phone': row['phone']?.toString() ?? '',
-                  'type': 'landlord',
-                  'unit_id': '',
-                  'tenant_id': '',
-                  'property_id': propertyId,
-                  'property_name': propertyName,
-                  'can_chat': true,
-                });
-
-                debugPrint(
-                  'OWNER MESSAGES CONTACT: '
-                  '$landlordName '
-                  '(${row['email']}) '
-                  'property=$propertyName',
-                );
+              if (profileId.isEmpty ||
+                  profileId == _currentUserId ||
+                  contactRole != 'landlord' ||
+                  contact['can_chat'] != true) {
+                continue;
               }
+
+              _contacts.add({
+                'id': profileId,
+                'profile_id': profileId,
+                'name': contact['display_name']?.toString() ?? 'Landlord',
+                'email': '',
+                'phone': '',
+                'type': 'landlord',
+                'unit_id': '',
+                'tenant_id': '',
+                'property_id': propertyId,
+                'property_name': propertyName,
+                'can_chat': true,
+              });
             }
           }
         }
