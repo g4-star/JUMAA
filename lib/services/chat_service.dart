@@ -93,7 +93,7 @@ class ChatService {
       'conversation_id': conversationId,
       'message': text,
       'status': 'sent',
-      if (replyToMessageId != null) 'reply_to_message_id': replyToMessageId,
+      'reply_to_message_id': ?replyToMessageId,
     });
   }
 
