@@ -63,7 +63,7 @@ Deno.serve(async (req) => {
 
     const { data: profile, error: profileReadError } = await admin
       .from("profiles")
-      .select("id, email, full_name, phone, role")
+      .select("*")
       .eq("id", caller.id)
       .maybeSingle();
     if (profileReadError) throw profileReadError;
