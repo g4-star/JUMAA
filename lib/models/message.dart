@@ -6,6 +6,8 @@ class Message {
   final String contentType; // 'text', 'image', 'system'
   final DateTime createdAt;
   final bool deletedForEveryone;
+  final String? replyToMessageId;
+  final DateTime? editedAt;
 
   Message({
     required this.id,
@@ -15,6 +17,8 @@ class Message {
     this.contentType = 'text',
     required this.createdAt,
     this.deletedForEveryone = false,
+    this.replyToMessageId,
+    this.editedAt,
   });
 
   factory Message.fromMap(Map<String, dynamic> map) {
@@ -26,6 +30,8 @@ class Message {
       contentType: map['content_type'] as String? ?? 'text',
       createdAt: DateTime.parse(map['created_at'] as String),
       deletedForEveryone: map['deleted_for_everyone_at'] != null,
+      replyToMessageId: map['reply_to_message_id']?.toString(),
+      editedAt: map['edited_at'] == null ? null : DateTime.tryParse(map['edited_at'].toString()),
     );
   }
 
@@ -37,6 +43,7 @@ class Message {
       'content': content,
       'content_type': contentType,
       'created_at': createdAt.toIso8601String(),
+      if (replyToMessageId != null) 'reply_to_message_id': replyToMessageId,
     };
   }
 }
