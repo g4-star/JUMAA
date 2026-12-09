@@ -19048,9 +19048,9 @@ class JUMAAPasswordResetService {
         body: jsonEncode(body),
       );
 
-      debugPrint(
-        'PASSWORD RESET: status=${response.statusCode} body=${response.body}',
-      );
+      // Never log password-reset responses: verification responses may
+      // contain short-lived reset credentials.
+      debugPrint('PASSWORD RESET: HTTP ${response.statusCode}');
 
       Map<String, dynamic> data;
 
@@ -19072,7 +19072,7 @@ class JUMAAPasswordResetService {
         'error': data['error']?.toString() ?? 'Password reset request failed.',
       };
     } catch (e) {
-      debugPrint('PASSWORD RESET ERROR: $e');
+      debugPrint('PASSWORD RESET: request could not be completed.');
 
       return {
         'success': false,
