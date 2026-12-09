@@ -20808,6 +20808,8 @@ class _TenantChatConversationScreenState
   List<Map<String, dynamic>> _messages = [];
   bool _loading = true;
   bool _sending = false;
+  Map<String, dynamic>? _replyingTo;
+  Map<String, dynamic>? _editingMessage;
   String? _loadError;
 
   String get _receiverId => widget.contact['id']?.toString() ?? '';
@@ -20912,7 +20914,8 @@ class _TenantChatConversationScreenState
           .from('messages')
           .select(
             'id, sender_id, receiver_id, conversation_id, message, status, '
-            'created_at, delivered_at, read_at, deleted_for_everyone_at',
+            'created_at, delivered_at, read_at, deleted_for_everyone_at, '
+            'reply_to_message_id, edited_at',
           )
           .eq('conversation_id', widget.conversationId)
           .order('created_at', ascending: true);
@@ -21010,6 +21013,10 @@ class _TenantChatConversationScreenState
   Future<void> _sendMessage() async {
     final text = _messageController.text.trim();
     if (text.isEmpty || _sending) return;
+    if (_editingMessage != null) {
+      await _saveEditedMessage(text);
+      return;
+    }
 
     final authenticatedUserId = _supabase.auth.currentUser?.id;
     if (authenticatedUserId == null || authenticatedUserId != widget.currentUserId) {
@@ -21033,9 +21040,12 @@ class _TenantChatConversationScreenState
         'conversation_id': widget.conversationId,
         'message': text,
         'status': 'sent',
+        if (_replyingTo != null)
+          'reply_to_message_id': _replyingTo!['id'],
       });
       if (!mounted) return;
       _messageController.clear();
+      setState(() => _replyingTo = null);
       await _loadMessages();
     } catch (e) {
       debugPrint('JUMAA CHAT SEND ERROR: $e');
@@ -21048,6 +21058,49 @@ class _TenantChatConversationScreenState
       );
     } finally {
       if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  void _replyToConversationMessage(Map<String, dynamic> message) {
+    setState(() {
+      _editingMessage = null;
+      _replyingTo = message;
+      _messageController.clear();
+    });
+  }
+
+  void _editConversationMessage(Map<String, dynamic> message) {
+    setState(() {
+      _replyingTo = null;
+      _editingMessage = message;
+      _messageController.text = message['message']?.toString() ?? '';
+    });
+  }
+
+  Future<void> _saveEditedMessage(String text) async {
+    final message = _editingMessage;
+    if (message == null) return;
+    try {
+      await _supabase.rpc('edit_chat_message', params: {
+        'p_message_id': message['id'],
+        'p_new_message': text,
+      });
+      if (!mounted) return;
+      _upsertMessage({
+        ...message,
+        'message': text,
+        'edited_at': DateTime.now().toUtc().toIso8601String(),
+      });
+      setState(() {
+        _editingMessage = null;
+        _replyingTo = null;
+      });
+      _messageController.clear();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not edit message: $e')),
+      );
     }
   }
 
@@ -21191,6 +21244,10 @@ class _TenantChatConversationScreenState
         child: Column(
           crossAxisAlignment: isMine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
           children: [
+            if (message['reply_to_message_id'] != null)
+              _buildConversationQuote(message['reply_to_message_id'].toString(), isMine),
+            if (message['edited_at'] != null)
+              Text('(edited)', style: TextStyle(fontSize: 10, color: isMine ? Colors.white70 : Colors.grey.shade600)),
             Text(
               text,
               style: TextStyle(fontSize: 14.5, height: 1.38, color: textColor),
@@ -21221,8 +21278,19 @@ class _TenantChatConversationScreenState
                       Icons.more_horiz,
                       color: isMine ? Colors.white70 : (isDark ? Colors.white54 : Colors.grey.shade600),
                     ),
-                    onSelected: (scope) => _deleteTenantChatMessage(message, scope),
+                    onSelected: (action) {
+                      if (action == 'reply') _replyToConversationMessage(message);
+                      if (action == 'edit') _editConversationMessage(message);
+                      if (action == 'for_me' || action == 'for_everyone') {
+                        _deleteTenantChatMessage(message, action);
+                      }
+                    },
                     itemBuilder: (context) => [
+                      const PopupMenuItem(value: 'reply', child: Text('Reply')),
+                      if (isMine &&
+                          DateTime.tryParse(message['created_at']?.toString() ?? '') != null &&
+                          DateTime.now().toUtc().difference(DateTime.parse(message['created_at'].toString()).toUtc()) <= const Duration(minutes: 15))
+                        const PopupMenuItem(value: 'edit', child: Text('Edit')),
                       const PopupMenuItem(
                         value: 'for_me',
                         child: Text('Delete for me'),
@@ -21243,6 +21311,57 @@ class _TenantChatConversationScreenState
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildConversationQuote(String replyId, bool isMine) {
+    Map<String, dynamic>? original;
+    for (final item in _messages) {
+      if (item['id']?.toString() == replyId) { original = item; break; }
+    }
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 7),
+      padding: const EdgeInsets.all(8),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: isMine ? 0.14 : 0.06),
+        borderRadius: BorderRadius.circular(8),
+        border: const Border(left: BorderSide(color: Color(0xFF128C7E), width: 3)),
+      ),
+      child: Text(original?['message']?.toString() ?? 'Original message',
+        maxLines: 2, overflow: TextOverflow.ellipsis,
+        style: TextStyle(fontSize: 12, color: isMine ? Colors.white70 : Colors.grey.shade700)),
+    );
+  }
+
+  Widget _buildReplyEditBanner() {
+    final target = _editingMessage ?? _replyingTo!;
+    final editing = _editingMessage != null;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 8),
+      color: Theme.of(context).colorScheme.surfaceContainerHighest,
+      child: Row(children: [
+        Icon(editing ? Icons.edit : Icons.reply, size: 18),
+        const SizedBox(width: 8),
+        Expanded(child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(editing ? 'Editing message' : 'Replying to message',
+              style: const TextStyle(fontWeight: FontWeight.bold)),
+            Text(target['message']?.toString() ?? '', maxLines: 1, overflow: TextOverflow.ellipsis),
+          ],
+        )),
+        IconButton(
+          tooltip: 'Cancel',
+          onPressed: () => setState(() {
+            _editingMessage = null;
+            _replyingTo = null;
+            _messageController.clear();
+          }),
+          icon: const Icon(Icons.close),
+        ),
+      ]),
     );
   }
 
@@ -21426,6 +21545,8 @@ class _TenantChatConversationScreenState
                               ),
                       ),
           ),
+          if (_replyingTo != null || _editingMessage != null)
+            _buildReplyEditBanner(),
           _buildComposer(isDark),
         ],
       ),
