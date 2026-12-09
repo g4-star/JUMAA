@@ -266,6 +266,31 @@ begin
   end if;
 
   if auth.uid() is not null then
+    -- The sender or receiver may hide the message from their own inbox only.
+    if new.deleted_for_sender_at is distinct from old.deleted_for_sender_at
+       or new.deleted_for_receiver_at is distinct from old.deleted_for_receiver_at then
+      if new.id is distinct from old.id
+         or new.conversation_id is distinct from old.conversation_id
+         or new.sender_id is distinct from old.sender_id
+         or new.receiver_id is distinct from old.receiver_id
+         or new.message is distinct from old.message
+         or new.status is distinct from old.status
+         or new.created_at is distinct from old.created_at
+         or new.delivered_at is distinct from old.delivered_at
+         or new.read_at is distinct from old.read_at
+         or new.deleted_for_everyone_at is distinct from old.deleted_for_everyone_at then
+        raise exception 'Invalid personal message deletion update';
+      end if;
+      if new.deleted_for_sender_at is distinct from old.deleted_for_sender_at
+         and auth.uid() <> old.sender_id then
+        raise exception 'Only the sender can hide this message from their inbox';
+      end if;
+      if new.deleted_for_receiver_at is distinct from old.deleted_for_receiver_at
+         and auth.uid() <> old.receiver_id then
+        raise exception 'Only the recipient can hide this message from their inbox';
+      end if;
+      return new;
+    end if;
     if old.receiver_id <> auth.uid() then
       raise exception 'Only the message recipient may update its status';
     end if;
@@ -312,7 +337,7 @@ declare
   v_user uuid := auth.uid();
 begin
   if v_user is null then raise exception 'Authentication required'; end if;
-  if p_scope not in ('for_me', 'for_everyone') then
+  if p_scope is null or p_scope not in ('for_me', 'for_everyone') then
     raise exception 'Invalid deletion scope';
   end if;
 
