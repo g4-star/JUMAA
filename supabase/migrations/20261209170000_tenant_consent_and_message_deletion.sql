@@ -40,17 +40,7 @@ using (
     select 1 from public.profiles p
     where p.id = auth.uid() and lower(trim(p.role)) = 'jumaa_owner'
   )
-  or exists (
-    select 1 from public.properties p
-    where p.id = tenant_account_deletion_requests.property_id
-      and (
-        p.landlord_id = auth.uid()
-        or exists (
-          select 1 from public.landlords l
-          where l.id = p.landlord_id and l.auth_user_id = auth.uid()
-        )
-      )
-  )
+  
 );
 revoke insert, update, delete on public.tenant_account_deletion_requests from authenticated;
 
@@ -97,6 +87,7 @@ begin
     select 1 from public.tenant_account_deletion_requests r
     where r.tenant_auth_user_id = v_tenant.auth_user_id
       and r.status in ('pending_tenant_confirmation', 'approved', 'processing')
+      and r.expires_at > now()
   ) then
     raise exception 'A deletion request is already active for this tenant';
   end if;
@@ -282,11 +273,13 @@ begin
         raise exception 'Invalid personal message deletion update';
       end if;
       if new.deleted_for_sender_at is distinct from old.deleted_for_sender_at
-         and auth.uid() <> old.sender_id then
+         and (auth.uid() <> old.sender_id or old.deleted_for_sender_at is not null
+              or new.deleted_for_sender_at is null) then
         raise exception 'Only the sender can hide this message from their inbox';
       end if;
       if new.deleted_for_receiver_at is distinct from old.deleted_for_receiver_at
-         and auth.uid() <> old.receiver_id then
+         and (auth.uid() <> old.receiver_id or old.deleted_for_receiver_at is not null
+              or new.deleted_for_receiver_at is null) then
         raise exception 'Only the recipient can hide this message from their inbox';
       end if;
       return new;
@@ -351,6 +344,16 @@ begin
   end if;
   if not public.is_conversation_participant(v_message.conversation_id, v_user) then
     raise exception 'You are not a participant in this conversation';
+  end if;
+  if not exists (
+    select 1
+    from public.conversations c
+    where c.id = v_message.conversation_id
+      and public.can_message_property_users(
+        c.property_id, v_message.sender_id, v_message.receiver_id
+      )
+  ) then
+    raise exception 'This message is not in an authorized property conversation';
   end if;
 
   if p_scope = 'for_me' then
