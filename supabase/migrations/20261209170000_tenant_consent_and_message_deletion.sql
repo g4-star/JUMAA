@@ -230,6 +230,35 @@ using (
   )
 );
 
+-- Clients cannot forge receipt/deletion metadata or backdate messages to
+-- extend the delete-for-everyone window.
+create or replace function public.guard_message_insert()
+returns trigger
+language plpgsql
+set search_path = public, pg_temp
+as $
+begin
+  if auth.uid() is not null then
+    if new.sender_id <> auth.uid()
+       or new.status <> 'sent'
+       or new.delivered_at is not null
+       or new.read_at is not null
+       or new.deleted_for_sender_at is not null
+       or new.deleted_for_receiver_at is not null
+       or new.deleted_for_everyone_at is not null then
+      raise exception 'Message sender and initial receipt state are controlled by the server';
+    end if;
+    new.created_at := now();
+  end if;
+  return new;
+end;
+$;
+
+drop trigger if exists guard_message_insert on public.messages;
+create trigger guard_message_insert
+before insert on public.messages
+for each row execute function public.guard_message_insert();
+
 create or replace function public.guard_message_status_update()
 returns trigger
 language plpgsql
@@ -375,8 +404,9 @@ begin
   if v_message.deleted_for_everyone_at is not null then
     return jsonb_build_object('success', true, 'scope', 'for_everyone');
   end if;
-  if v_message.created_at < now() - interval '15 minutes' then
-    raise exception 'You can delete a message for everyone only within 15 minutes';
+  if v_message.created_at > now()
+     or v_message.created_at < now() - interval '15 minutes' then
+    raise exception 'You can delete a message for everyone only within 15 minutes of sending';
   end if;
 
   perform set_config('jumaa.allow_message_delete', 'on', true);
