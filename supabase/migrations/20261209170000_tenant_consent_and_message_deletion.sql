@@ -177,6 +177,7 @@ begin
     select 1 from public.tenant_account_deletion_requests r
     where r.tenant_auth_user_id = v_user
       and r.status in ('pending_tenant_confirmation', 'approved', 'processing')
+      and r.expires_at > now()
   ) then raise exception 'A deletion request is already active'; end if;
 
   insert into public.tenant_account_deletion_requests(
@@ -395,3 +396,19 @@ grant execute on function public.request_tenant_deletion(uuid) to authenticated;
 grant execute on function public.respond_tenant_deletion(uuid, boolean) to authenticated;
 grant execute on function public.request_own_tenant_account_deletion(text) to authenticated;
 grant execute on function public.delete_chat_message(uuid, text) to authenticated;
+
+-- Enable the tenant confirmation prompt to arrive while the tenant is using JUMAA.
+do $$
+begin
+  if exists (select 1 from pg_publication where pubname = 'supabase_realtime')
+     and not exists (
+       select 1 from pg_publication_tables
+       where pubname = 'supabase_realtime'
+         and schemaname = 'public'
+         and tablename = 'tenant_account_deletion_requests'
+     ) then
+    alter publication supabase_realtime
+      add table public.tenant_account_deletion_requests;
+  end if;
+end;
+$$;
