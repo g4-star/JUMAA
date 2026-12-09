@@ -19505,6 +19505,9 @@ class _ChatListScreenState extends State<ChatListScreen> {
           table: 'messages',
           callback: (payload) {
             final row = payload.newRecord;
+            if (row['receiver_id']?.toString() == _currentUserId) {
+              unawaited(_markMessageDelivered(row['id']?.toString() ?? ''));
+            }
             if (row['sender_id']?.toString() == _currentUserId ||
                 row['receiver_id']?.toString() == _currentUserId) {
               unawaited(_refreshInbox());
@@ -19524,6 +19527,23 @@ class _ChatListScreenState extends State<ChatListScreen> {
           },
         )
         .subscribe();
+  }
+
+  Future<void> _markMessageDelivered(String messageId) async {
+    if (messageId.isEmpty || _currentUserId.isEmpty) return;
+    try {
+      await OpenNestStore.supabase
+          .from('messages')
+          .update({
+            'status': 'delivered',
+            'delivered_at': DateTime.now().toUtc().toIso8601String(),
+          })
+          .eq('id', messageId)
+          .eq('receiver_id', _currentUserId)
+          .eq('status', 'sent');
+    } catch (e) {
+      debugPrint('JUMAA INBOX DELIVERY RECEIPT ERROR: $e');
+    }
   }
 
   Future<void> _refreshInbox() async {
