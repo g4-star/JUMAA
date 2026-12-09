@@ -80,7 +80,7 @@ declare
   v_is_suspended boolean;
 begin
   select
-    coalesce(p.landlord_id, p.owner_id),
+    coalesce(l.auth_user_id, p.landlord_id, p.owner_id),
     p.name,
     coalesce(p.is_suspended, false)
   into
@@ -88,6 +88,7 @@ begin
     v_property_name,
     v_is_suspended
   from public.properties p
+  left join public.landlords l on l.id = p.landlord_id
   where p.id = new.property_id;
 
   if v_recipient_id is null or v_is_suspended then
