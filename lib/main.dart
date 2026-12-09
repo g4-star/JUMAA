@@ -19473,16 +19473,18 @@ class _ChatListScreenState extends State<ChatListScreen> {
   final List<Map<String, dynamic>> _conversations = [];
 
   String get _currentUserId =>
-      widget.tenantProfile?['auth_user_id']?.toString() ??
-      widget.tenantProfile?['user_id']?.toString() ??
-      OpenNestStore.supabase.auth.currentUser?.id ??
-      '';
+      OpenNestStore.supabase.auth.currentUser?.id ?? '';
 
-  String get _propertyId =>
-      widget.propertyId ??
-      widget.tenantProfile?['property_id']?.toString() ??
-      _ownerPropertyId ??
-      '';
+  String get _propertyId {
+    final suppliedPropertyId = widget.propertyId?.trim() ?? '';
+    if (suppliedPropertyId.isNotEmpty) return suppliedPropertyId;
+
+    final tenantPropertyId =
+        widget.tenantProfile?['property_id']?.toString().trim() ?? '';
+    if (tenantPropertyId.isNotEmpty) return tenantPropertyId;
+
+    return _ownerPropertyId ?? '';
+  }
 
   @override
   void initState() {
