@@ -73,76 +73,101 @@ Deno.serve(async (req) => {
       : { data: null, error: null };
     if (unitReadError) throw unitReadError;
 
-    await admin.from("tenant_account_deletion_requests")
-      .update({ status: "processing" }).eq("id", requestId);
+    const { error: processingError } = await admin
+      .from("tenant_account_deletion_requests")
+      .update({ status: "processing" })
+      .eq("id", requestId)
+      .eq("status", deletionRequest.status);
+    if (processingError) throw processingError;
 
-    // Keep the tenant/property/financial/chat history. Unlink the account and
-    // replace the Auth email with a reserved .invalid address so the original
-    // email can be registered again for a different apartment.
-    const { error: tenantUpdateError } = await admin
-      .from("tenants")
-      .update({ auth_user_id: null, account_status: "inactive" })
-      .eq("id", tenant.id)
-      .eq("auth_user_id", caller.id);
-    if (tenantUpdateError) throw tenantUpdateError;
+    let tenantUnlinked = false;
+    let profileRemoved = false;
+    let unitVacated = false;
 
-    const { error: profileDeleteError } = await admin
-      .from("profiles").delete().eq("id", caller.id);
-    if (profileDeleteError) throw profileDeleteError;
-
-    if (unit?.id) {
-      const { count, error: otherTenantError } = await admin
+    try {
+      // Keep tenant/property/financial/chat rows. Remove the login link and
+      // release the original Auth email for a later registration elsewhere.
+      const { data: updatedTenant, error: tenantUpdateError } = await admin
         .from("tenants")
-        .select("id", { count: "exact", head: true })
-        .eq("unit_id", unit.id)
-        .eq("account_status", "active");
-      if (otherTenantError) throw otherTenantError;
-      if ((count ?? 0) === 0) {
-        const { error: unitUpdateError } = await admin
-          .from("units").update({ status: "vacant" }).eq("id", unit.id);
-        if (unitUpdateError) throw unitUpdateError;
-      }
-    }
+        .update({ auth_user_id: null, account_status: "inactive" })
+        .eq("id", tenant.id)
+        .eq("auth_user_id", caller.id)
+        .select("id")
+        .maybeSingle();
+      if (tenantUpdateError) throw tenantUpdateError;
+      if (!updatedTenant) throw new Error("Tenant account changed while deletion was being processed.");
+      tenantUnlinked = true;
 
-    const releasedEmail = `closed+${caller.id}@deleted.jumaa.invalid`;
-    const { error: authUpdateError } = await admin.auth.admin.updateUserById(caller.id, {
-      email: releasedEmail,
-      email_confirm: false,
-      ban_duration: "876000h",
-      user_metadata: {
-        account_closed: true,
-        account_closed_at: new Date().toISOString(),
-      },
-    });
-
-    if (authUpdateError) {
-      // Restore the relational account if Auth could not be safely disabled.
-      await admin.from("tenants")
-        .update({ auth_user_id: caller.id, account_status: tenant.account_status ?? "active" })
-        .eq("id", tenant.id);
       if (profile) {
-        await admin.from("profiles").upsert(profile, { onConflict: "id" });
+        const { error: profileDeleteError } = await admin
+          .from("profiles").delete().eq("id", caller.id);
+        if (profileDeleteError) throw profileDeleteError;
+        profileRemoved = true;
       }
-      if (unit?.id && unit.status) {
+
+      if (unit?.id) {
+        const { count, error: otherTenantError } = await admin
+          .from("tenants")
+          .select("id", { count: "exact", head: true })
+          .eq("unit_id", unit.id)
+          .eq("account_status", "active");
+        if (otherTenantError) throw otherTenantError;
+        if ((count ?? 0) === 0) {
+          const { error: unitUpdateError } = await admin
+            .from("units").update({ status: "vacant" }).eq("id", unit.id);
+          if (unitUpdateError) throw unitUpdateError;
+          unitVacated = true;
+        }
+      }
+
+      const releasedEmail = `closed+${caller.id}@deleted.jumaa.invalid`;
+      const { error: authUpdateError } = await admin.auth.admin.updateUserById(caller.id, {
+        email: releasedEmail,
+        email_confirm: false,
+        ban_duration: "876000h",
+        user_metadata: {
+          account_closed: true,
+          account_closed_at: new Date().toISOString(),
+        },
+      });
+      if (authUpdateError) throw authUpdateError;
+    } catch (error) {
+      // Restore database access if the Auth account could not be disabled.
+      if (unitVacated && unit?.id && unit.status) {
         await admin.from("units").update({ status: unit.status }).eq("id", unit.id);
       }
-      throw authUpdateError;
+      if (profileRemoved && profile) {
+        await admin.from("profiles").upsert(profile, { onConflict: "id" });
+      }
+      if (tenantUnlinked) {
+        await admin.from("tenants")
+          .update({ auth_user_id: caller.id, account_status: tenant.account_status ?? "active" })
+          .eq("id", tenant.id);
+      }
+      await admin.from("tenant_account_deletion_requests")
+        .update({ status: "approved" }).eq("id", requestId);
+      throw error;
     }
 
     const { error: completedError } = await admin
       .from("tenant_account_deletion_requests")
       .update({ status: "completed", completed_at: new Date().toISOString() })
       .eq("id", requestId);
-    if (completedError) throw completedError;
+    if (completedError) {
+      // The account has already been disabled. Keep the processing state for
+      // administrative reconciliation rather than pretending the deletion failed.
+      console.error("Tenant deletion completion status update failed:", completedError.message);
+    }
 
     return json({
       success: true,
-      message: "Tenant account access has been removed. Property, rent and conversation history were retained, and the email address is available for a future registration.",
+      message: "Tenant login access has been removed. Historical database records remain retained, and the original email address is available for a future registration.",
       tenant_id: tenant.id,
       property_id: tenant.property_id,
       unit_id: tenant.unit_id ?? null,
       email_released: true,
       history_retained: true,
+      request_status: completedError ? "processing" : "completed",
     });
   } catch (error) {
     console.error("delete-tenant-account error:", error);
