@@ -782,6 +782,9 @@ class _OpenNestAuthGateState extends State<OpenNestAuthGate> {
       // Supabase keeps the authentication session alive until
       // the user explicitly signs out.
       if (_tenantProfile != null) {
+        if (_tenantProfile!['must_reset_password'] == true) {
+          return TenantResetPasswordPage(tenantProfile: _tenantProfile!);
+        }
         return TenantDashboardPage(tenantProfile: _tenantProfile!);
       }
 
@@ -8858,6 +8861,28 @@ class OpenNestStore {
 
       final profile = Map<String, dynamic>.from(tenantRow);
 
+      // Tenant invitations require a password change before dashboard access.
+      // Fail closed if the profile flag cannot be verified.
+      var mustResetPassword = true;
+      try {
+        final authProfile = await supabase
+            .from('profiles')
+            .select('must_reset_password')
+            .eq('id', user.id)
+            .maybeSingle();
+
+        if (authProfile == null) {
+          throw Exception('Tenant authentication profile was not found.');
+        }
+        mustResetPassword = authProfile['must_reset_password'] == true;
+      } catch (_) {
+        debugPrint(
+          'TENANT PASSWORD STATUS: could not verify reset requirement; '
+          'requiring a password change.',
+        );
+      }
+      profile['must_reset_password'] = mustResetPassword;
+
       final propertyId = tenantRow['property_id']?.toString().trim() ?? '';
       final unitId = tenantRow['unit_id']?.toString().trim() ?? '';
 
@@ -8950,6 +8975,177 @@ class OpenNestStore {
       mustResetPassword: false,
       propertyName: propertyRow?['name']?.toString() ?? '',
       propertyId: propertyRow?['id']?.toString() ?? '',
+    );
+  }
+}
+
+// ============================================================
+// TENANT FIRST-LOGIN PASSWORD CHANGE
+// ============================================================
+
+class TenantResetPasswordPage extends StatefulWidget {
+  final Map<String, dynamic> tenantProfile;
+
+  const TenantResetPasswordPage({super.key, required this.tenantProfile});
+
+  @override
+  State<TenantResetPasswordPage> createState() =>
+      _TenantResetPasswordPageState();
+}
+
+class _TenantResetPasswordPageState extends State<TenantResetPasswordPage> {
+  final _passwordController = TextEditingController();
+  final _confirmController = TextEditingController();
+  bool _obscurePassword = true;
+  bool _obscureConfirm = true;
+  bool _saving = false;
+
+  Future<void> _savePassword() async {
+    final password = _passwordController.text;
+    final confirmation = _confirmController.text;
+
+    if (password.length < 8) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Your new password must be at least 8 characters.'),
+        ),
+      );
+      return;
+    }
+
+    if (password != confirmation) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('The passwords do not match.')),
+      );
+      return;
+    }
+
+    setState(() => _saving = true);
+    try {
+      final response = await OpenNestStore.supabase.functions.invoke(
+        'update-tenant-password',
+        body: {'new_password': password},
+      );
+      final data = response.data;
+      if (data is! Map || data['success'] != true) {
+        throw Exception(
+          data is Map && data['error'] != null
+              ? data['error'].toString()
+              : 'Could not update your password.',
+        );
+      }
+
+      widget.tenantProfile['must_reset_password'] = false;
+      if (!mounted) return;
+
+      Navigator.pushAndRemoveUntil(
+        context,
+        MaterialPageRoute(
+          builder: (_) => TenantDashboardPage(
+            tenantProfile: widget.tenantProfile,
+          ),
+        ),
+        (route) => false,
+      );
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _saving = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            error.toString().replaceFirst('Exception: ', ''),
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _passwordController.dispose();
+    _confirmController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final name = widget.tenantProfile['full_name']?.toString() ?? 'Tenant';
+    return Scaffold(
+      appBar: AppBar(
+        automaticallyImplyLeading: false,
+        title: const Text('Create New Password'),
+      ),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(24),
+          children: [
+            const SizedBox(height: 24),
+            const Icon(Icons.lock_reset_rounded, size: 72),
+            const SizedBox(height: 20),
+            const Text(
+              'Secure your account',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              'Welcome $name. Your temporary password is for first-time '
+              'access only. Create a new password to continue to JUMAA.',
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 30),
+            TextField(
+              controller: _passwordController,
+              obscureText: _obscurePassword,
+              decoration: InputDecoration(
+                labelText: 'New password',
+                border: const OutlineInputBorder(),
+                suffixIcon: IconButton(
+                  onPressed: () => setState(
+                    () => _obscurePassword = !_obscurePassword,
+                  ),
+                  icon: Icon(
+                    _obscurePassword
+                        ? Icons.visibility_outlined
+                        : Icons.visibility_off_outlined,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              controller: _confirmController,
+              obscureText: _obscureConfirm,
+              decoration: InputDecoration(
+                labelText: 'Confirm new password',
+                border: const OutlineInputBorder(),
+                suffixIcon: IconButton(
+                  onPressed: () => setState(
+                    () => _obscureConfirm = !_obscureConfirm,
+                  ),
+                  icon: Icon(
+                    _obscureConfirm
+                        ? Icons.visibility_outlined
+                        : Icons.visibility_off_outlined,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 24),
+            FilledButton(
+              onPressed: _saving ? null : _savePassword,
+              child: _saving
+                  ? const SizedBox(
+                      height: 20,
+                      width: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Text('SAVE NEW PASSWORD'),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -18770,6 +18966,18 @@ class _JUMAALoginPageState extends State<JUMAALoginPage> {
         setState(() {
           _isLoggingIn = false;
         });
+
+        if (tenantProfile['must_reset_password'] == true) {
+          Navigator.pushReplacement(
+            context,
+            MaterialPageRoute(
+              builder: (_) => TenantResetPasswordPage(
+                tenantProfile: tenantProfile,
+              ),
+            ),
+          );
+          return;
+        }
 
         final tenantDashboard = TenantDashboardPage(
           tenantProfile: tenantProfile,
