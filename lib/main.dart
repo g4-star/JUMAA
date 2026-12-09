@@ -20351,6 +20351,17 @@ class _TenantChatConversationScreenState
         .subscribe();
   }
 
+  int _messageStatusRank(dynamic value) {
+    switch (value?.toString().toLowerCase()) {
+      case 'read':
+        return 2;
+      case 'delivered':
+        return 1;
+      default:
+        return 0;
+    }
+  }
+
   void _upsertMessage(Map<String, dynamic> message) {
     if (!mounted) return;
     final id = message['id']?.toString() ?? '';
@@ -20395,8 +20406,12 @@ class _TenantChatConversationScreenState
       // Keep realtime events received while the history query was in flight.
       for (final message in _messages) {
         final id = message['id']?.toString() ?? '';
-        if (id.isNotEmpty) {
-          mergedById[id] = {...?mergedById[id], ...message};
+        if (id.isEmpty) continue;
+        final loadedMessage = mergedById[id];
+        if (loadedMessage == null ||
+            _messageStatusRank(message['status']) >=
+                _messageStatusRank(loadedMessage['status'])) {
+          mergedById[id] = {...?loadedMessage, ...message};
         }
       }
       final mergedMessages = mergedById.values.toList()
