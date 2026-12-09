@@ -49,11 +49,12 @@ begin
 
     union
 
-    select p.landlord_id as user_id
+    select coalesce(l.auth_user_id, p.landlord_id) as user_id
     from public.properties p
+    left join public.landlords l on l.id = p.landlord_id
     where p.id = new.property_id
-      and p.landlord_id is not null
-      and p.landlord_id <> new.user_id
+      and coalesce(l.auth_user_id, p.landlord_id) is not null
+      and coalesce(l.auth_user_id, p.landlord_id) <> new.user_id
 
     union
 
@@ -62,15 +63,6 @@ begin
     where p.id = new.property_id
       and p.owner_id is not null
       and p.owner_id <> new.user_id
-
-    union
-
-    select l.auth_user_id as user_id
-    from public.properties p
-    join public.landlords l on l.id = p.landlord_id
-    where p.id = new.property_id
-      and l.auth_user_id is not null
-      and l.auth_user_id <> new.user_id
   ) recipients
   where recipients.user_id is not null;
 
