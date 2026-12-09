@@ -149,7 +149,9 @@ async function sendFcmNotification(
           android: {
             priority: "high",
             notification: {
+              channel_id: "jumaa_alerts",
               sound: "default",
+              default_sound: true,
             },
           },
           apns: {
