@@ -17,7 +17,14 @@ begin
   -- recursively generating more copies.
   if new.type <> 'general'
      or new.property_id is null
-     or pg_trigger_depth() > 1 then
+     or pg_trigger_depth() > 1
+     or not exists (
+       select 1
+       from public.properties p
+       left join public.landlords l on l.id = p.landlord_id
+       where p.id = new.property_id
+         and new.user_id in (p.owner_id, p.landlord_id, l.auth_user_id)
+     ) then
     return new;
   end if;
 
@@ -46,6 +53,7 @@ begin
     where t.property_id = new.property_id
       and t.auth_user_id is not null
       and t.auth_user_id <> new.user_id
+      and lower(trim(coalesce(t.account_status, ''))) = 'active'
 
     union
 
@@ -98,6 +106,7 @@ using (
       from public.tenants t
       where t.auth_user_id = (select auth.uid())
         and t.property_id = notifications.property_id
+        and lower(trim(coalesce(t.account_status, ''))) = 'active'
     )
     or exists (
       select 1
