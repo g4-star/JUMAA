@@ -19504,10 +19504,26 @@ class _ChatListScreenState extends State<ChatListScreen> {
 
       final user = OpenNestStore.supabase.auth.currentUser;
 
-      debugPrint('MESSAGING: current user = $_currentUserId');
-      debugPrint('MESSAGING: auth role = ${user?.userMetadata?['role']}');
+      if (user == null) {
+        throw Exception('Your session has expired. Please log in again.');
+      }
 
-      final role = user?.userMetadata?['role']?.toString().toLowerCase() ?? '';
+      // Database profile is authoritative. Auth user_metadata is client-editable
+      // and must never decide which messaging directory a user can see.
+      final profile = await OpenNestStore.supabase
+          .from('profiles')
+          .select('role')
+          .eq('id', user.id)
+          .maybeSingle();
+
+      final role = profile?['role']?.toString().trim().toLowerCase() ?? '';
+
+      debugPrint('MESSAGING: current user = $_currentUserId');
+      debugPrint('MESSAGING: verified database role = $role');
+
+      if (role.isEmpty) {
+        throw Exception('Your account role could not be verified.');
+      }
 
       /*
        * OWNER MESSAGING
