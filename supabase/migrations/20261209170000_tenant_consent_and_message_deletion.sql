@@ -28,6 +28,9 @@ create index if not exists idx_tenant_deletion_requests_property
 
 alter table public.tenant_account_deletion_requests enable row level security;
 
+grant select on public.tenant_account_deletion_requests to authenticated;
+grant select, insert, update, delete on public.tenant_account_deletion_requests to service_role;
+
 drop policy if exists "tenant_deletion_requests_visible_to_involved_users"
   on public.tenant_account_deletion_requests;
 create policy "tenant_deletion_requests_visible_to_involved_users"
