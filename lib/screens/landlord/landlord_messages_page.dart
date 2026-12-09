@@ -1386,6 +1386,11 @@ class _LandlordChatPageState extends State<LandlordChatPage> {
                       children: [
                         if (message.replyToMessageId != null)
                           _buildLandlordQuotedMessage(message.replyToMessageId!, isMine),
+                        if (message.editedAt != null)
+                          Text('(edited)', style: TextStyle(
+                            fontSize: 10,
+                            color: isMine ? Colors.white70 : Theme.of(context).colorScheme.onSurfaceVariant,
+                          )),
                         Text(
                           message.message,
                           style: TextStyle(
