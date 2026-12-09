@@ -314,7 +314,6 @@ class _LandlordMessagesPageState extends State<LandlordMessagesPage> {
                 ? tenant['full_name'].toString().trim()
                 : 'Tenant';
 
-        final tenantId = tenant['id']?.toString() ?? '';
         final unitId = tenant['unit_id']?.toString() ?? '';
 
         String? conversationId;
@@ -831,8 +830,17 @@ class _LandlordChatPageState extends State<LandlordChatPage> {
           .toList();
 
       if (!mounted) return;
+      final mergedById = <String, ChatMessage>{
+        for (final message in loadedMessages) message.id: message,
+      };
+      // Realtime updates may arrive while the history request is running.
+      for (final message in _messages) {
+        mergedById[message.id] = message;
+      }
+      final mergedMessages = mergedById.values.toList()
+        ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
       setState(() {
-        _messages = loadedMessages;
+        _messages = mergedMessages;
         _loading = false;
       });
       _scrollToBottom();
@@ -866,7 +874,7 @@ class _LandlordChatPageState extends State<LandlordChatPage> {
   Future<void> _markMessageRead(String messageId) async {
     if (messageId.isEmpty || _currentUserId.isEmpty) return;
     try {
-      await _supabase
+      final updated = await _supabase
           .from('messages')
           .update({
             'status': 'read',
@@ -874,9 +882,11 @@ class _LandlordChatPageState extends State<LandlordChatPage> {
           })
           .eq('id', messageId)
           .eq('receiver_id', _currentUserId)
-          .inFilter('status', ['sent', 'delivered']);
+          .inFilter('status', ['sent', 'delivered'])
+          .select('id, status')
+          .maybeSingle();
 
-      if (!mounted) return;
+      if (updated == null || !mounted) return;
       final index = _messages.indexWhere((message) => message.id == messageId);
       if (index >= 0 && _messages[index].status != 'read') {
         setState(() {
