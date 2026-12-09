@@ -461,6 +461,11 @@ class _ChatScreenState extends State<ChatScreen> {
           children: [
             if (message.replyToMessageId != null)
               _buildQuotedMessage(message.replyToMessageId!, isMe),
+            if (message.editedAt != null)
+              const Padding(
+                padding: EdgeInsets.only(bottom: 3),
+                child: Text('(edited)', style: TextStyle(color: Colors.white70, fontSize: 10)),
+              ),
             Text(
               message.content,
               style: TextStyle(
@@ -529,7 +534,10 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Widget _buildQuotedMessage(String replyId, bool isMe) {
-    final original = _messages.where((item) => item.id == replyId).firstOrNull;
+    Message? original;
+    for (final item in _messages) {
+      if (item.id == replyId) { original = item; break; }
+    }
     return Container(
       width: double.infinity,
       margin: const EdgeInsets.only(bottom: 7),
