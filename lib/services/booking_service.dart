@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'email_service.dart';
@@ -40,7 +39,6 @@ class BookingService {
       throw Exception('Unit information is missing.');
     }
 
-
     final response = await _supabase.rpc(
       'create_booking_request',
       params: {
@@ -58,8 +56,6 @@ class BookingService {
     }
 
     final booking = Map<String, dynamic>.from(response);
-
-
 
     // Get the property name for the confirmation email.
     String propertyName = 'the property';
@@ -81,10 +77,8 @@ class BookingService {
         }
       }
 
-    } catch (e) {
-
-      // The booking already exists, so don't fail the booking
-      // merely because the property-name lookup failed.
+    } catch (_) {
+      // The booking already exists, so a property lookup failure is non-fatal.
     }
 
     // Send confirmation email to the applicant.
@@ -101,8 +95,8 @@ class BookingService {
         propertyName: propertyName,
       );
 
-    } catch (e) {
-
+    } catch (_) {
+      // The booking is saved; an email failure must not invalidate it.
     }
 
     return booking;
