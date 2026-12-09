@@ -19760,11 +19760,12 @@ class _ChatListScreenState extends State<ChatListScreen> {
             .where((id) => id != _currentUserId)
             .toList();
 
-        if (otherIds.isEmpty) {
+        // This inbox is for direct one-to-one conversations only.
+        if (otherIds.length != 1) {
           continue;
         }
 
-        final otherId = otherIds.first;
+        final otherId = otherIds.single;
 
         final conversationPropertyId =
             conversation['property_id']?.toString() ?? '';
