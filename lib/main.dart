@@ -19491,8 +19491,12 @@ class _ChatListScreenState extends State<ChatListScreen> {
   @override
   void initState() {
     super.initState();
+    unawaited(_initializeMessaging());
+  }
+
+  Future<void> _initializeMessaging() async {
+    await _loadMessagingData();
     _subscribeToInboxUpdates();
-    _loadMessagingData();
   }
 
   void _subscribeToInboxUpdates() {
