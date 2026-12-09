@@ -24,11 +24,12 @@ begin
   end if;
 
   select t.auth_user_id, t.full_name, p.name,
-         coalesce(p.landlord_id, p.owner_id)
+         coalesce(l.auth_user_id, p.landlord_id, p.owner_id)
     into v_tenant_user_id, v_tenant_name, v_property_name,
          v_manager_user_id
   from public.tenants t
   join public.properties p on p.id = new.property_id
+  left join public.landlords l on l.id = p.landlord_id
   where t.id = new.tenant_id;
 
   if new.status = 'submitted' then
