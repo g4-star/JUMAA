@@ -806,6 +806,17 @@ class _LandlordChatPageState extends State<LandlordChatPage> {
     );
   }
 
+  int _messageStatusRank(String status) {
+    switch (status.toLowerCase()) {
+      case 'read':
+        return 2;
+      case 'delivered':
+        return 1;
+      default:
+        return 0;
+    }
+  }
+
   ChatMessage _withStatus(ChatMessage message, String status) {
     return ChatMessage(
       id: message.id,
@@ -917,7 +928,12 @@ class _LandlordChatPageState extends State<LandlordChatPage> {
       };
       // Realtime updates may arrive while the history request is running.
       for (final message in _messages) {
-        mergedById[message.id] = message;
+        final loadedMessage = mergedById[message.id];
+        if (loadedMessage == null ||
+            _messageStatusRank(message.status) >=
+                _messageStatusRank(loadedMessage.status)) {
+          mergedById[message.id] = message;
+        }
       }
       final mergedMessages = mergedById.values.toList()
         ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
