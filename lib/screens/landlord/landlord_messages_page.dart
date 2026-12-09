@@ -770,6 +770,8 @@ class _LandlordChatPageState extends State<LandlordChatPage> {
 
   bool _loading = true;
   bool _sending = false;
+  ChatMessage? _replyingTo;
+  ChatMessage? _editingMessage;
   String? _error;
 
   String get _currentUserId => _supabase.auth.currentUser?.id ?? '';
@@ -828,6 +830,8 @@ class _LandlordChatPageState extends State<LandlordChatPage> {
       message: message.message,
       createdAt: message.createdAt,
       status: status,
+      replyToMessageId: message.replyToMessageId,
+      editedAt: message.editedAt,
     );
   }
 
@@ -1076,6 +1080,7 @@ class _LandlordChatPageState extends State<LandlordChatPage> {
             'conversation_id': conversationId,
             'message': text,
             'status': 'sent',
+            if (_replyingTo != null) 'reply_to_message_id': _replyingTo!.id,
           })
           .select(
             'id, sender_id, receiver_id, conversation_id, '
@@ -1086,6 +1091,7 @@ class _LandlordChatPageState extends State<LandlordChatPage> {
       if (!mounted) return;
       _upsertMessage(_messageFromRow(Map<String, dynamic>.from(inserted)));
       _messageController.clear();
+      setState(() { _replyingTo = null; _editingMessage = null; });
     } catch (e, stackTrace) {
       debugPrint('LANDLORD CHAT SEND ERROR: $e');
       debugPrint('LANDLORD CHAT SEND STACK: $stackTrace');
@@ -1098,6 +1104,53 @@ class _LandlordChatPageState extends State<LandlordChatPage> {
       );
     } finally {
       if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  void _replyToLandlordMessage(ChatMessage message) {
+    setState(() {
+      _editingMessage = null;
+      _replyingTo = message;
+      _messageController.clear();
+    });
+  }
+
+  void _editLandlordMessage(ChatMessage message) {
+    setState(() {
+      _replyingTo = null;
+      _editingMessage = message;
+      _messageController.text = message.message;
+    });
+  }
+
+  Future<void> _saveLandlordMessageEdit(String value) async {
+    final message = _editingMessage;
+    final text = value.trim();
+    if (message == null || text.isEmpty) return;
+    try {
+      await _supabase.rpc('edit_chat_message', params: {
+        'p_message_id': message.id,
+        'p_new_message': text,
+      });
+      if (!mounted) return;
+      _upsertMessage(ChatMessage(
+        id: message.id,
+        senderId: message.senderId,
+        receiverId: message.receiverId,
+        conversationId: message.conversationId,
+        message: text,
+        createdAt: message.createdAt,
+        status: message.status,
+        replyToMessageId: message.replyToMessageId,
+        editedAt: DateTime.now(),
+      ));
+      setState(() { _editingMessage = null; _replyingTo = null; });
+      _messageController.clear();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not edit message: $e')),
+      );
     }
   }
 
