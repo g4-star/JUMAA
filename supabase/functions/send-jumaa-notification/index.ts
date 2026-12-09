@@ -173,6 +173,15 @@ async function sendFcmNotification(
   }
 }
 
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 const JUMAA_LOGO_URL =
   "https://pdezijwjfqyulkkuhoun.supabase.co/storage/v1/object/public/email-assets/JUMAA.jpeg";
 
@@ -813,6 +822,16 @@ Deno.serve(async (req) => {
 
       const tokens = await tokenResponse.json();
 
+      const profileResponse = await fetch(
+        `${SUPABASE_URL}/rest/v1/profiles?id=eq.${encodeURIComponent(notification.user_id)}&select=id,full_name,email`,
+        { headers: supabaseHeaders },
+      );
+      if (!profileResponse.ok) {
+        throw new Error("Failed to load notification recipient profile.");
+      }
+      const recipientProfiles = await profileResponse.json();
+      const recipient = recipientProfiles[0];
+
       const pushResults = [];
 
       for (const tokenRecord of tokens) {
@@ -837,6 +856,25 @@ Deno.serve(async (req) => {
         }
       }
 
+      // Generic property notifications now use the same three delivery
+      // channels: in-app row, FCM push, and branded email.
+      let emailSent = false;
+      if (recipient?.email) {
+        try {
+          const safeName = escapeHtml(String(recipient.full_name ?? "JUMAA user"));
+          const safeTitle = escapeHtml(String(title));
+          const safeMessage = escapeHtml(String(message));
+          await sendBrevoEmail(
+            recipient.email,
+            String(title),
+            `<div style="font-family:Arial,sans-serif;line-height:1.65"><h2>${safeTitle}</h2><p>Hello <strong>${safeName}</strong>,</p><p>${safeMessage}</p><p>Open JUMAA to view the full update and take any required action.</p></div>`,
+          );
+          emailSent = true;
+        } catch (error) {
+          console.error("Generic notification email failed:", error);
+        }
+      }
+
       return new Response(
         JSON.stringify({
           success: true,
@@ -844,6 +882,7 @@ Deno.serve(async (req) => {
           user_id: notification.user_id,
           push_devices: tokens.length,
           push_results: pushResults,
+          email_sent: emailSent,
         }),
         {
           status: 200,
