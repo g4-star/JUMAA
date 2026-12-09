@@ -12680,12 +12680,16 @@ class _SettingsPageState extends State<SettingsPage> {
                     for (final request in _pendingTenantDeletionRequests)
                       ListTile(
                         leading: const Icon(Icons.gpp_maybe_outlined, color: Colors.deepOrange),
-                        title: const Text(
-                          'Tenant removal verification',
+                        title: Text(
+                          request['status']?.toString() == 'pending_tenant_confirmation'
+                              ? 'Tenant removal verification'
+                              : 'Finish approved account removal',
                           style: TextStyle(fontWeight: FontWeight.bold),
                         ),
-                        subtitle: const Text(
-                          'Your landlord has requested to remove your tenant account. Tap to review and choose YES or NO.',
+                        subtitle: Text(
+                          request['status']?.toString() == 'pending_tenant_confirmation'
+                              ? 'Your landlord has requested to remove your tenant account. Tap to choose YES or NO.'
+                              : 'You already approved this request. Tap to retry account closure.',
                         ),
                         trailing: const Icon(Icons.chevron_right),
                         onTap: () => _reviewTenantDeletionRequest(request),
@@ -12854,7 +12858,7 @@ class _SettingsPageState extends State<SettingsPage> {
           .from('tenant_account_deletion_requests')
           .select('id, tenant_name, tenant_email, property_id, request_type, status, created_at, expires_at')
           .eq('tenant_auth_user_id', userId)
-          .eq('status', 'pending_tenant_confirmation')
+          .inFilter('status', ['pending_tenant_confirmation', 'approved', 'processing'])
           .order('created_at', ascending: false);
       if (!mounted) return;
       setState(() {
@@ -12871,46 +12875,78 @@ class _SettingsPageState extends State<SettingsPage> {
   ) async {
     final requestId = request['id']?.toString() ?? '';
     if (requestId.isEmpty) return;
-    final approve = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Confirm tenant account removal'),
-        content: const Text(
-          'Your landlord has requested to remove your JUMAA tenant account. '
-          'If you choose YES, your login access will be disabled and your email '
-          'will become available for registration in another apartment. Your '
-          'rent and conversation history will be retained. Choose NO to keep '
-          'your account active.',
+    var status = request['status']?.toString() ?? 'pending_tenant_confirmation';
+    bool approve = true;
+
+    if (status == 'pending_tenant_confirmation') {
+      final response = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Confirm tenant account removal'),
+          content: const Text(
+            'Your landlord has requested to remove your JUMAA tenant account. '
+            'If you choose YES, your login access will be disabled and your email '
+            'will become available for registration in another apartment. Your '
+            'rent and historical records will be retained. Choose NO to keep '
+            'your account active.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('NO — Keep my account'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: Colors.red),
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('YES — Remove my account'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('NO — Keep my account'),
+      );
+      if (response == null) return;
+      approve = response;
+    } else {
+      final retry = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Complete approved account removal?'),
+          content: const Text(
+            'You already approved this removal request, but the account closure '
+            'did not finish. You can retry it now.',
           ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.red),
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('YES — Remove my account'),
-          ),
-        ],
-      ),
-    );
-    if (approve == null) return;
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Not now'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: Colors.red),
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('Retry removal'),
+            ),
+          ],
+        ),
+      );
+      if (retry != true) return;
+    }
 
     try {
-      final result = await Supabase.instance.client.rpc(
-        'respond_tenant_deletion',
-        params: {'p_request_id': requestId, 'p_approve': approve},
-      );
-      if (result == 'expired') {
-        await _loadTenantDeletionRequests();
-        _showMessage('This request expired. Your account has not been deleted.');
-        return;
-      }
-      if (!approve) {
-        await _loadTenantDeletionRequests();
-        _showMessage('Request declined. Your account remains active.');
-        return;
+      if (status == 'pending_tenant_confirmation') {
+        final result = await Supabase.instance.client.rpc(
+          'respond_tenant_deletion',
+          params: {'p_request_id': requestId, 'p_approve': approve},
+        );
+        if (result == 'expired') {
+          await _loadTenantDeletionRequests();
+          _showMessage('This request expired. Your account has not been deleted.');
+          return;
+        }
+        if (!approve) {
+          await _loadTenantDeletionRequests();
+          _showMessage('Request declined. Your account remains active.');
+          return;
+        }
+        status = 'approved';
       }
 
       final response = await Supabase.instance.client.functions.invoke(
