@@ -19857,11 +19857,20 @@ class _ChatListScreenState extends State<ChatListScreen> {
             .limit(1)
             .maybeSingle();
 
+        final unreadMessages = await OpenNestStore.supabase
+            .from('messages')
+            .select('id')
+            .eq('conversation_id', conversationId)
+            .eq('receiver_id', _currentUserId)
+            .inFilter('status', ['sent', 'delivered'])
+            .limit(1);
+
         _conversations.add({
           'conversation_id': conversationId,
           'contact': contact,
           'property_id': conversationPropertyId,
           'latest_message': latestMessage,
+          'has_unread': unreadMessages.isNotEmpty,
           'created_at': conversation['created_at'],
         });
       }
@@ -20065,10 +20074,8 @@ class _ChatListScreenState extends State<ChatListScreen> {
                           final latestMessage = conversation?['latest_message'];
 
                           final hasMessage = latestMessage != null;
-                          final hasUnread = hasMessage &&
-                              latestMessage['receiver_id']?.toString() ==
-                                  _currentUserId &&
-                              latestMessage['status']?.toString() != 'read';
+                          final hasUnread =
+                              conversation?['has_unread'] == true;
 
                           final canChat = contact['can_chat'] == true;
 
