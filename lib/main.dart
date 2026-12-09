@@ -20290,8 +20290,27 @@ class _TenantChatConversationScreenState
           .order('created_at', ascending: true);
 
       if (!mounted) return;
+      final mergedById = <String, Map<String, dynamic>>{
+        for (final message in response)
+          message['id'].toString(): Map<String, dynamic>.from(message),
+      };
+      // Keep realtime events received while the history query was in flight.
+      for (final message in _messages) {
+        final id = message['id']?.toString() ?? '';
+        if (id.isNotEmpty) {
+          mergedById[id] = {...?mergedById[id], ...message};
+        }
+      }
+      final mergedMessages = mergedById.values.toList()
+        ..sort((a, b) {
+          final aDate = DateTime.tryParse(a['created_at']?.toString() ?? '') ??
+              DateTime.fromMillisecondsSinceEpoch(0);
+          final bDate = DateTime.tryParse(b['created_at']?.toString() ?? '') ??
+              DateTime.fromMillisecondsSinceEpoch(0);
+          return aDate.compareTo(bDate);
+        });
       setState(() {
-        _messages = List<Map<String, dynamic>>.from(response);
+        _messages = mergedMessages;
         _loading = false;
         _loadError = null;
       });
@@ -20326,7 +20345,7 @@ class _TenantChatConversationScreenState
   Future<void> _markMessageRead(String messageId) async {
     if (messageId.isEmpty || _currentUserId.isEmpty) return;
     try {
-      await _supabase
+      final updated = await _supabase
           .from('messages')
           .update({
             'status': 'read',
@@ -20334,9 +20353,11 @@ class _TenantChatConversationScreenState
           })
           .eq('id', messageId)
           .eq('receiver_id', _currentUserId)
-          .inFilter('status', ['sent', 'delivered']);
+          .inFilter('status', ['sent', 'delivered'])
+          .select('id, status')
+          .maybeSingle();
 
-      if (!mounted) return;
+      if (updated == null || !mounted) return;
       final index = _messages.indexWhere(
         (message) => message['id']?.toString() == messageId,
       );
