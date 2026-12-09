@@ -25,7 +25,6 @@ class _LandlordBookingPageState extends State<LandlordBookingPage> {
   void initState() {
     super.initState();
 
-
     _loadBookings();
   }
 
@@ -39,7 +38,6 @@ class _LandlordBookingPageState extends State<LandlordBookingPage> {
 
     try {
       final userId = _supabase.auth.currentUser?.id;
-
 
       if (userId == null) {
         throw Exception('You must be logged in to view bookings.');
@@ -56,7 +54,6 @@ class _LandlordBookingPageState extends State<LandlordBookingPage> {
           .select('id, name')
           .eq('landlord_id', userId);
 
-
       if (properties.isEmpty) {
         if (!mounted) return;
 
@@ -71,7 +68,6 @@ class _LandlordBookingPageState extends State<LandlordBookingPage> {
       final propertyIds = properties
           .map((row) => row['id'].toString())
           .toList();
-
 
       final response = await _supabase
           .from('booking_requests')
@@ -89,7 +85,6 @@ class _LandlordBookingPageState extends State<LandlordBookingPage> {
           ''')
           .inFilter('property_id', propertyIds)
           .order('created_at', ascending: false);
-
 
       // Booking retention rule:
       // - Pending bookings remain visible until a decision is made.
@@ -126,7 +121,6 @@ class _LandlordBookingPageState extends State<LandlordBookingPage> {
         // Preserve any unexpected status rather than hiding it.
         return true;
       }).toList();
-
 
       if (!mounted) return;
 
@@ -241,7 +235,6 @@ class _LandlordBookingPageState extends State<LandlordBookingPage> {
                 .select('id, property_id, unit_id, account_status')
                 .maybeSingle();
 
-
             if (updatedTenant == null) {
               throw Exception(
                 'Tenant account exists, but the tenant could not be '
@@ -261,7 +254,6 @@ class _LandlordBookingPageState extends State<LandlordBookingPage> {
                   .update({'status': 'occupied'})
                   .eq('id', unitId)
                   .select('id, status');
-
 
               if (updatedUnits.isEmpty) {
               }
@@ -388,7 +380,6 @@ class _LandlordBookingPageState extends State<LandlordBookingPage> {
               .update({'status': 'occupied'})
               .eq('id', unitId)
               .select('id, status');
-
 
           if (updatedUnits.isEmpty) {
           }
