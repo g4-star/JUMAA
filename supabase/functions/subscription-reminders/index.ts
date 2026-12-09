@@ -85,7 +85,7 @@ async function sendPush(token: string, title: string, message: string, data: Rec
         token,
         notification: { title, body: message },
         data,
-        android: { priority: "high", notification: { sound: "default" } },
+        android: { priority: "high", notification: { channel_id: "jumaa_alerts", sound: "default" } },
         apns: { payload: { aps: { sound: "default" } } },
       },
     }),
