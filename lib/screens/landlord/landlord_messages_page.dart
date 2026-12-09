@@ -803,6 +803,8 @@ class _LandlordChatPageState extends State<LandlordChatPage> {
       createdAt: DateTime.tryParse(row['created_at']?.toString() ?? '') ??
           DateTime.now(),
       status: row['status']?.toString() ?? 'sent',
+      replyToMessageId: row['reply_to_message_id']?.toString(),
+      editedAt: DateTime.tryParse(row['edited_at']?.toString() ?? ''),
     );
   }
 
@@ -911,7 +913,7 @@ class _LandlordChatPageState extends State<LandlordChatPage> {
           .from('messages')
           .select(
             'id, sender_id, receiver_id, conversation_id, '
-            'message, created_at, status',
+            'message, created_at, status, reply_to_message_id, edited_at',
           )
           .eq('conversation_id', _conversationId!)
           .order('created_at', ascending: true);
@@ -1077,7 +1079,7 @@ class _LandlordChatPageState extends State<LandlordChatPage> {
           })
           .select(
             'id, sender_id, receiver_id, conversation_id, '
-            'message, created_at, status',
+            'message, created_at, status, reply_to_message_id, edited_at',
           )
           .single();
 
@@ -1411,6 +1413,8 @@ class ChatMessage {
   final String message;
   final DateTime createdAt;
   final String status;
+  final String? replyToMessageId;
+  final DateTime? editedAt;
 
   const ChatMessage({
     required this.id,
@@ -1420,5 +1424,7 @@ class ChatMessage {
     required this.message,
     required this.createdAt,
     required this.status,
+    this.replyToMessageId,
+    this.editedAt,
   });
 }
