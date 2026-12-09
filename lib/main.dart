@@ -19989,6 +19989,10 @@ class _ChatListScreenState extends State<ChatListScreen> {
                           final latestMessage = conversation?['latest_message'];
 
                           final hasMessage = latestMessage != null;
+                          final hasUnread = hasMessage &&
+                              latestMessage['receiver_id']?.toString() ==
+                                  _currentUserId &&
+                              latestMessage['status']?.toString() != 'read';
 
                           final canChat = contact['can_chat'] == true;
 
@@ -20100,9 +20104,24 @@ class _ChatListScreenState extends State<ChatListScreen> {
                                   ),
                                 ),
                                 trailing: canChat
-                                    ? const Icon(
-                                        Icons.chevron_right,
-                                        color: Colors.grey,
+                                    ? Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          if (hasUnread)
+                                            Container(
+                                              width: 9,
+                                              height: 9,
+                                              decoration: const BoxDecoration(
+                                                color: Color(0xFF20A464),
+                                                shape: BoxShape.circle,
+                                              ),
+                                            ),
+                                          const SizedBox(width: 8),
+                                          const Icon(
+                                            Icons.chevron_right,
+                                            color: Colors.grey,
+                                          ),
+                                        ],
                                       )
                                     : Icon(
                                         Icons.lock_outline_rounded,
