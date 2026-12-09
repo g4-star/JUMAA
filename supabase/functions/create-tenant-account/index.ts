@@ -329,6 +329,7 @@ Deno.serve(async (req) => {
     // ----------------------------------------------------------
     const safeName = escapeHtml(body.full_name);
     const safeEmail = escapeHtml(email);
+    const safePhone = escapeHtml(phone);
     const safePassword = escapeHtml(temporaryPassword);
     const safeApartment = escapeHtml(body.apartment || 'Your assigned unit');
 
@@ -402,13 +403,15 @@ Deno.serve(async (req) => {
     </p>
 
     <div style="background:#eef5f1;padding:20px;border-radius:10px;margin:25px 0;">
-      <p><strong>Email:</strong> ${safeEmail}</p>
+      <p><strong>Email login:</strong> ${safeEmail}</p>
+      <p><strong>Phone login:</strong> ${safePhone}</p>
       <p><strong>Temporary password:</strong> ${safePassword}</p>
     </div>
 
     <p>
-      Use these credentials to log in to the JUMAA app.
-      You will be required to change your temporary password.
+      Sign in to JUMAA using either your email address or your phone number
+      shown above, together with this temporary password. You will be required
+      to create a new password after your first sign-in.
     </p>
 
     <p>
