@@ -30,15 +30,41 @@ class _OwnerNotificationsPageState extends State<OwnerNotificationsPage> {
         throw Exception('You are not signed in.');
       }
 
-      final response = await OpenNestStore.supabase
+      final ownerResponse = await OpenNestStore.supabase
           .from('owner_notifications')
           .select('*, owner_requests(*)')
           .eq('owner_id', user.id)
           .order('created_at', ascending: false);
 
-      final notifications = (response as List)
-          .map((item) => Map<String, dynamic>.from(item))
-          .toList();
+      final propertyResponse = await OpenNestStore.supabase
+          .from('notifications')
+          .select('id,user_id,title,message,type,is_read,created_at,property_id,sender_type,sender_name')
+          .eq('user_id', user.id)
+          .order('created_at', ascending: false);
+
+      final notifications = <Map<String, dynamic>>[
+        ...(ownerResponse as List).map((item) {
+          return <String, dynamic>{
+            ...Map<String, dynamic>.from(item),
+            'source': 'owner',
+          };
+        }),
+        ...(propertyResponse as List).map((item) {
+          final row = Map<String, dynamic>.from(item);
+          return <String, dynamic>{
+            ...row,
+            'notification_type': row['type'] ?? 'general',
+            'source': 'property',
+            'owner_requests': null,
+          };
+        }),
+      ]..sort((a, b) {
+          final aDate = DateTime.tryParse(a['created_at']?.toString() ?? '') ??
+              DateTime.fromMillisecondsSinceEpoch(0);
+          final bDate = DateTime.tryParse(b['created_at']?.toString() ?? '') ??
+              DateTime.fromMillisecondsSinceEpoch(0);
+          return bDate.compareTo(aDate);
+        });
 
       if (!mounted) return;
 
@@ -66,8 +92,11 @@ class _OwnerNotificationsPageState extends State<OwnerNotificationsPage> {
 
     try {
       if (notification['is_read'] != true) {
+        final table = notification['source'] == 'property'
+            ? 'notifications'
+            : 'owner_notifications';
         await OpenNestStore.supabase
-            .from('owner_notifications')
+            .from(table)
             .update({'is_read': true})
             .eq('id', id);
 
