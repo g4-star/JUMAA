@@ -269,7 +269,8 @@ class _LandlordMessagesPageState extends State<LandlordMessagesPage> {
         for (final entry in conversationParticipants.entries) {
           final participantIds = entry.value;
 
-          if (participantIds.contains(_currentUserId) &&
+          if (participantIds.length == 2 &&
+              participantIds.contains(_currentUserId) &&
               participantIds.contains(ownerId)) {
             ownerConversationId = entry.key;
             break;
@@ -330,7 +331,8 @@ class _LandlordMessagesPageState extends State<LandlordMessagesPage> {
           for (final entry in conversationParticipants.entries) {
             final participantIds = entry.value;
 
-            if (participantIds.contains(_currentUserId) &&
+            if (participantIds.length == 2 &&
+                participantIds.contains(_currentUserId) &&
                 participantIds.contains(tenantAuthId)) {
               conversationId = entry.key;
               break;
