@@ -526,6 +526,7 @@ class _OpenNestAuthGateState extends State<OpenNestAuthGate> {
   String? _restoredRole;
 
   Map<String, dynamic>? _tenantProfile;
+  Landlord? _landlordProfile;
 
   @override
   void initState() {
@@ -680,6 +681,7 @@ class _OpenNestAuthGateState extends State<OpenNestAuthGate> {
         final landlord = await OpenNestStore.loadLandlordProfile();
 
         if (landlord != null && mounted) {
+          _landlordProfile = landlord;
           await _preparePermissionPage();
 
           if (!mounted) return;
@@ -794,6 +796,32 @@ class _OpenNestAuthGateState extends State<OpenNestAuthGate> {
           return TenantResetPasswordPage(tenantProfile: _tenantProfile!);
         }
         return TenantDashboardPage(tenantProfile: _tenantProfile!);
+      }
+
+      // Landlord accounts created by an owner must complete their
+      // first-login password change before any dashboard is accessible.
+      if (_landlordProfile != null) {
+        if (_landlordProfile!.mustResetPassword) {
+          return LandlordResetPasswordPage(landlord: _landlordProfile!);
+        }
+        return LandlordDashboardPage(
+          landlord: _landlordProfile!,
+          isDarkMode: Theme.of(context).brightness == Brightness.dark,
+          onDarkModeChanged: (enabled) {
+            final state = context.findAncestorStateOfType<_ApartmentAppState>();
+            state?._setDarkMode(enabled);
+          },
+          onLogout: () async {
+            await OpenNestStore.supabase.auth.signOut();
+            if (!mounted) return;
+            setState(() {
+              _loggedIn = false;
+              _landlordProfile = null;
+              _tenantProfile = null;
+              _restoredRole = null;
+            });
+          },
+        );
       }
 
       // Restore the JUMAA platform owner directly to the
@@ -8787,6 +8815,19 @@ class OpenNestStore {
         return null;
       }
 
+      // The profiles table is authoritative for the mandatory first-login
+      // password reset. Fail closed if its status cannot be read.
+      final authProfile = await supabase
+          .from('profiles')
+          .select('role,must_reset_password')
+          .eq('id', user.id)
+          .maybeSingle();
+
+      if (authProfile == null ||
+          authProfile['role']?.toString().toLowerCase() != 'landlord') {
+        throw Exception('Landlord authentication profile could not be verified.');
+      }
+
       final propertyRow = await supabase
           .from('properties')
           .select('id, name')
@@ -8799,7 +8840,7 @@ class OpenNestStore {
         email: landlordRow['email']?.toString() ?? user.email ?? '',
         phone: landlordRow['phone']?.toString() ?? '',
         temporaryPassword: '',
-        mustResetPassword: false,
+        mustResetPassword: authProfile['must_reset_password'] == true,
         propertyName: propertyRow?['name']?.toString() ?? '',
         propertyId: propertyRow?['id']?.toString() ?? '',
       );
