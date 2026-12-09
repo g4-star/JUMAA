@@ -65,6 +65,7 @@ class _LandlordTenantsPageState extends State<LandlordTenantsPage> {
             'created_at, units(unit_number, unit_type)',
           )
           .eq('property_id', propertyId)
+          .eq('account_status', 'active')
           .order('created_at', ascending: false);
 
       debugPrint(
