@@ -19805,7 +19805,7 @@ class _ChatListScreenState extends State<ChatListScreen> {
   void _subscribeToInboxUpdates() {
     if (_currentUserId.isEmpty) return;
     _inboxChannel = OpenNestStore.supabase
-        .channel('jumaa_inbox_' + _currentUserId)
+        .channel('jumaa_inbox_$_currentUserId')
         .onPostgresChanges(
           event: PostgresChangeEvent.insert,
           schema: 'public',
@@ -20624,7 +20624,7 @@ class _TenantChatConversationScreenState
 
   void _subscribeToMessages() {
     _messageChannel = _supabase
-        .channel('jumaa_chat_' + widget.conversationId + '_' + widget.currentUserId)
+        .channel('jumaa_chat_${widget.conversationId}_${widget.currentUserId}')
         .onPostgresChanges(
           event: PostgresChangeEvent.insert,
           schema: 'public',
