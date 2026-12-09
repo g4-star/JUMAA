@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -121,7 +123,7 @@ class _LandlordMessagesPageState extends State<LandlordMessagesPage> {
           .from('tenants')
           .select(
             'id, auth_user_id, full_name, email, phone, '
-            'property_id, unit_id',
+            'property_id, unit_id, account_status',
           )
           .eq('property_id', _propertyId)
           .order('full_name');
@@ -173,7 +175,7 @@ class _LandlordMessagesPageState extends State<LandlordMessagesPage> {
       }
 
       // ------------------------------------------------------------
-      // HELPER: GET LATEST MESSAGE
+      // HELPERS: LATEST MESSAGE AND UNREAD STATE
       // ------------------------------------------------------------
       Future<String> latestMessage(String? conversationId) async {
         if (conversationId == null || conversationId.isEmpty) {
@@ -199,6 +201,23 @@ class _LandlordMessagesPageState extends State<LandlordMessagesPage> {
         }
 
         return '';
+      }
+
+      Future<bool> hasUnreadMessages(String? conversationId) async {
+        if (conversationId == null || conversationId.isEmpty) return false;
+        try {
+          final rows = await _supabase
+              .from('messages')
+              .select('id')
+              .eq('conversation_id', conversationId)
+              .eq('receiver_id', _currentUserId)
+              .inFilter('status', ['sent', 'delivered'])
+              .limit(1);
+          return rows.isNotEmpty;
+        } catch (e) {
+          debugPrint('LANDLORD MESSAGES: unread lookup failed: $e');
+          return false;
+        }
       }
 
       final contacts = <ChatContact>[];
@@ -251,13 +270,14 @@ class _LandlordMessagesPageState extends State<LandlordMessagesPage> {
 
         final ownerLastMessage =
             await latestMessage(ownerConversationId);
+        final ownerUnread = await hasUnreadMessages(ownerConversationId);
 
         contacts.add(
           ChatContact(
             id: ownerId,
             name: ownerName,
             type: 'Owner',
-            unread: false,
+            unread: ownerUnread,
             conversationId: ownerConversationId,
             unitId: '',
             email: ownerEmail,
@@ -281,6 +301,13 @@ class _LandlordMessagesPageState extends State<LandlordMessagesPage> {
       for (final tenant in tenantRows) {
         final tenantAuthId =
             tenant['auth_user_id']?.toString() ?? '';
+        final accountStatus =
+            tenant['account_status']?.toString().trim().toLowerCase() ?? '';
+
+        // Only active, linked tenant accounts may appear in the chat directory.
+        if (tenantAuthId.isEmpty || accountStatus != 'active') {
+          continue;
+        }
 
         final tenantName =
             tenant['full_name']?.toString().trim().isNotEmpty == true
@@ -305,15 +332,14 @@ class _LandlordMessagesPageState extends State<LandlordMessagesPage> {
         }
 
         final lastMessage = await latestMessage(conversationId);
+        final tenantUnread = await hasUnreadMessages(conversationId);
 
         contacts.add(
           ChatContact(
-            id: tenantAuthId.isNotEmpty
-                ? tenantAuthId
-                : tenantId,
+            id: tenantAuthId,
             name: tenantName,
             type: 'Tenant',
-            unread: false,
+            unread: tenantUnread,
             conversationId: conversationId,
             unitId: unitId,
             email: tenant['email']?.toString() ?? '',
@@ -654,35 +680,24 @@ class LandlordChatPage extends StatefulWidget {
 
 class _LandlordChatPageState extends State<LandlordChatPage> {
   final SupabaseClient _supabase = Supabase.instance.client;
-
-  final TextEditingController _messageController =
-      TextEditingController();
-
+  final TextEditingController _messageController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
 
   List<ChatMessage> _messages = [];
-
   String? _conversationId;
+  RealtimeChannel? _messageChannel;
 
   bool _loading = true;
   bool _sending = false;
   String? _error;
 
   String get _currentUserId => _supabase.auth.currentUser?.id ?? '';
+  String get _propertyId => widget.landlord.propertyId.trim();
 
   @override
   void initState() {
     super.initState();
-
     _conversationId = widget.contact.conversationId;
-
-    debugPrint(
-      'LANDLORD CHAT: opening '
-      'tenant=${widget.contact.name} '
-      'tenantId=${widget.contact.id} '
-      'conversation=$_conversationId',
-    );
-
     _loadMessages();
   }
 
@@ -690,45 +705,116 @@ class _LandlordChatPageState extends State<LandlordChatPage> {
   void dispose() {
     _messageController.dispose();
     _scrollController.dispose();
+    final channel = _messageChannel;
+    if (channel != null) {
+      unawaited(_supabase.removeChannel(channel));
+    }
     super.dispose();
+  }
+
+  ChatMessage _messageFromRow(Map<String, dynamic> row) {
+    return ChatMessage(
+      id: row['id']?.toString() ?? '',
+      senderId: row['sender_id']?.toString() ?? '',
+      receiverId: row['receiver_id']?.toString() ?? '',
+      conversationId: row['conversation_id']?.toString() ?? '',
+      message: row['message']?.toString() ?? '',
+      createdAt: DateTime.tryParse(row['created_at']?.toString() ?? '') ??
+          DateTime.now(),
+      status: row['status']?.toString() ?? 'sent',
+    );
+  }
+
+  ChatMessage _withStatus(ChatMessage message, String status) {
+    return ChatMessage(
+      id: message.id,
+      senderId: message.senderId,
+      receiverId: message.receiverId,
+      conversationId: message.conversationId,
+      message: message.message,
+      createdAt: message.createdAt,
+      status: status,
+    );
+  }
+
+  void _ensureRealtimeSubscription() {
+    final conversationId = _conversationId;
+    if (conversationId == null ||
+        conversationId.isEmpty ||
+        _messageChannel != null ||
+        _currentUserId.isEmpty) {
+      return;
+    }
+
+    _messageChannel = _supabase
+        .channel('jumaa_landlord_chat_' + conversationId + '_' + _currentUserId)
+        .onPostgresChanges(
+          event: PostgresChangeEvent.insert,
+          schema: 'public',
+          table: 'messages',
+          callback: (payload) {
+            final row = Map<String, dynamic>.from(payload.newRecord);
+            if (row['conversation_id']?.toString() != _conversationId) return;
+            _upsertMessage(_messageFromRow(row));
+            if (row['receiver_id']?.toString() == _currentUserId) {
+              unawaited(_markMessageRead(row['id']?.toString() ?? ''));
+            }
+          },
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.update,
+          schema: 'public',
+          table: 'messages',
+          callback: (payload) {
+            final row = Map<String, dynamic>.from(payload.newRecord);
+            if (row['conversation_id']?.toString() == _conversationId) {
+              _upsertMessage(_messageFromRow(row));
+            }
+          },
+        )
+        .subscribe();
+  }
+
+  void _upsertMessage(ChatMessage message) {
+    if (!mounted || message.id.isEmpty) return;
+    setState(() {
+      final index = _messages.indexWhere((item) => item.id == message.id);
+      if (index == -1) {
+        _messages.add(message);
+      } else {
+        _messages[index] = message;
+      }
+      _messages.sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    });
+    _scrollToBottom();
   }
 
   Future<void> _loadMessages() async {
     if (!mounted) return;
-
     setState(() {
       _loading = true;
       _error = null;
     });
 
     if (_currentUserId.isEmpty) {
-      if (!mounted) return;
-
       setState(() {
         _loading = false;
         _error = 'Your session has expired. Please log in again.';
       });
-
       return;
     }
 
     try {
-      /*
-       * If no conversation exists yet, the chat can still open.
-       * The conversation will be created when the landlord sends
-       * the first message.
-       */
       if (_conversationId == null || _conversationId!.isEmpty) {
         if (!mounted) return;
-
         setState(() {
           _messages = [];
           _loading = false;
         });
-
         return;
       }
 
+      _ensureRealtimeSubscription();
       final rows = await _supabase
           .from('messages')
           .select(
@@ -738,44 +824,67 @@ class _LandlordChatPageState extends State<LandlordChatPage> {
           .eq('conversation_id', _conversationId!)
           .order('created_at', ascending: true);
 
-      final loadedMessages = rows.map<ChatMessage>((row) {
-        return ChatMessage(
-          id: row['id']?.toString() ?? '',
-          senderId: row['sender_id']?.toString() ?? '',
-          receiverId: row['receiver_id']?.toString() ?? '',
-          conversationId: row['conversation_id']?.toString() ?? '',
-          message: row['message']?.toString() ?? '',
-          createdAt: DateTime.tryParse(
-                row['created_at']?.toString() ?? '',
-              ) ??
-              DateTime.now(),
-          status: row['status']?.toString() ?? 'sent',
-        );
-      }).toList();
+      final loadedMessages = rows
+          .map<ChatMessage>((row) => _messageFromRow(
+                Map<String, dynamic>.from(row),
+              ))
+          .toList();
 
       if (!mounted) return;
-
       setState(() {
         _messages = loadedMessages;
         _loading = false;
       });
-
-      debugPrint(
-        'LANDLORD CHAT: loaded ${loadedMessages.length} messages '
-        'for conversation=$_conversationId',
-      );
-
       _scrollToBottom();
+      await _markVisibleMessagesRead();
     } catch (e, stackTrace) {
       debugPrint('LANDLORD CHAT LOAD ERROR: $e');
       debugPrint('LANDLORD CHAT LOAD STACK: $stackTrace');
-
       if (!mounted) return;
-
       setState(() {
         _loading = false;
-        _error = 'Unable to load this conversation.';
+        _error = 'Unable to load this conversation. Check your connection and try again.';
       });
+    }
+  }
+
+  Future<void> _markVisibleMessagesRead() async {
+    final unreadIds = _messages
+        .where(
+          (message) =>
+              message.receiverId == _currentUserId && message.status != 'read',
+        )
+        .map((message) => message.id)
+        .where((id) => id.isNotEmpty)
+        .toList();
+
+    for (final id in unreadIds) {
+      await _markMessageRead(id);
+    }
+  }
+
+  Future<void> _markMessageRead(String messageId) async {
+    if (messageId.isEmpty || _currentUserId.isEmpty) return;
+    try {
+      await _supabase
+          .from('messages')
+          .update({
+            'status': 'read',
+            'read_at': DateTime.now().toUtc().toIso8601String(),
+          })
+          .eq('id', messageId)
+          .eq('receiver_id', _currentUserId)
+          .inFilter('status', ['sent', 'delivered']);
+
+      if (!mounted) return;
+      final index = _messages.indexWhere((message) => message.id == messageId);
+      if (index >= 0 && _messages[index].status != 'read') {
+        setState(() {
+          _messages[index] = _withStatus(_messages[index], 'read');
+        });
+      }
+    } catch (e) {
+      debugPrint('LANDLORD CHAT READ RECEIPT ERROR: $e');
     }
   }
 
@@ -783,12 +892,12 @@ class _LandlordChatPageState extends State<LandlordChatPage> {
     if (_conversationId != null && _conversationId!.isNotEmpty) {
       return _conversationId!;
     }
-
-    debugPrint(
-      'LANDLORD CHAT: creating conversation '
-      'property=$_propertyId '
-      'receiver=${widget.contact.id}',
-    );
+    if (_propertyId.isEmpty || widget.contact.id.isEmpty) {
+      throw Exception('The property or recipient account is missing.');
+    }
+    if (widget.contact.id == _currentUserId) {
+      throw Exception('You cannot message your own account.');
+    }
 
     final response = await _supabase.rpc(
       'get_or_create_apartment_conversation',
@@ -799,83 +908,56 @@ class _LandlordChatPageState extends State<LandlordChatPage> {
     );
 
     String? conversationId;
-
     if (response is String) {
       conversationId = response;
     } else if (response is Map) {
-      conversationId =
-          response['id']?.toString() ??
+      conversationId = response['id']?.toString() ??
           response['conversation_id']?.toString();
     } else if (response is List && response.isNotEmpty) {
       final first = response.first;
-
       if (first is String) {
         conversationId = first;
       } else if (first is Map) {
-        conversationId =
-            first['id']?.toString() ??
+        conversationId = first['id']?.toString() ??
             first['conversation_id']?.toString();
       }
     }
 
     if (conversationId == null || conversationId.isEmpty) {
-      throw Exception(
-        'The messaging server did not return a conversation ID.',
-      );
+      throw Exception('The messaging server did not return a conversation ID.');
     }
 
     _conversationId = conversationId;
-
-    debugPrint(
-      'LANDLORD CHAT: conversation ready=$_conversationId',
-    );
-
+    _ensureRealtimeSubscription();
     return conversationId;
   }
 
-  String get _propertyId => widget.landlord.propertyId.trim();
-
   Future<void> _sendMessage() async {
     final text = _messageController.text.trim();
-
-    if (text.isEmpty || _sending) {
-      return;
-    }
+    if (text.isEmpty || _sending) return;
 
     if (_currentUserId.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Your session has expired. Please log in again.'),
-        ),
+        const SnackBar(content: Text('Your session has expired. Please log in again.')),
       );
-
       return;
     }
-
+    if (widget.contact.id.isEmpty || widget.contact.id == _currentUserId) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('This contact is not available for messaging.')),
+      );
+      return;
+    }
     if (_propertyId.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('No property is assigned to this landlord.'),
-        ),
+        const SnackBar(content: Text('No property is assigned to this landlord.')),
       );
-
       return;
     }
 
-    setState(() {
-      _sending = true;
-    });
-
+    setState(() => _sending = true);
     try {
       final conversationId = await _getOrCreateConversation();
-
-      debugPrint(
-        'LANDLORD CHAT: sending message '
-        'sender=$_currentUserId '
-        'receiver=${widget.contact.id} '
-        'conversation=$conversationId',
-      );
-
       final inserted = await _supabase
           .from('messages')
           .insert({
@@ -891,62 +973,30 @@ class _LandlordChatPageState extends State<LandlordChatPage> {
           )
           .single();
 
-      final newMessage = ChatMessage(
-        id: inserted['id']?.toString() ?? '',
-        senderId: inserted['sender_id']?.toString() ?? '',
-        receiverId: inserted['receiver_id']?.toString() ?? '',
-        conversationId:
-            inserted['conversation_id']?.toString() ?? '',
-        message: inserted['message']?.toString() ?? text,
-        createdAt: DateTime.tryParse(
-              inserted['created_at']?.toString() ?? '',
-            ) ??
-            DateTime.now(),
-        status: inserted['status']?.toString() ?? 'sent',
-      );
-
       if (!mounted) return;
-
-      setState(() {
-        _messages.add(newMessage);
-        _sending = false;
-      });
-
+      _upsertMessage(_messageFromRow(Map<String, dynamic>.from(inserted)));
       _messageController.clear();
-      _scrollToBottom();
-
-      debugPrint(
-        'LANDLORD CHAT: message sent successfully '
-        'id=${newMessage.id}',
-      );
     } catch (e, stackTrace) {
       debugPrint('LANDLORD CHAT SEND ERROR: $e');
       debugPrint('LANDLORD CHAT SEND STACK: $stackTrace');
-
       if (!mounted) return;
-
-      setState(() {
-        _sending = false;
-      });
-
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(
-            'Could not send message: $e',
-          ),
+          content: Text('Message was not sent. Your text is still here. ($e)'),
           behavior: SnackBarBehavior.floating,
         ),
       );
+    } finally {
+      if (mounted) setState(() => _sending = false);
     }
   }
 
   void _scrollToBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!_scrollController.hasClients) return;
-
       _scrollController.animateTo(
         _scrollController.position.maxScrollExtent,
-        duration: const Duration(milliseconds: 250),
+        duration: const Duration(milliseconds: 230),
         curve: Curves.easeOut,
       );
     });
@@ -954,41 +1004,158 @@ class _LandlordChatPageState extends State<LandlordChatPage> {
 
   String _formatTime(DateTime dateTime) {
     final local = dateTime.toLocal();
-
-    final hour = local.hour == 0
-        ? 12
-        : local.hour > 12
-            ? local.hour - 12
-            : local.hour;
-
+    final hour = local.hour % 12 == 0 ? 12 : local.hour % 12;
     final minute = local.minute.toString().padLeft(2, '0');
     final period = local.hour >= 12 ? 'PM' : 'AM';
-
     return '$hour:$minute $period';
+  }
+
+  Widget _buildStatus(ChatMessage message) {
+    final isRead = message.status == 'read';
+    final isDelivered = message.status == 'delivered' || isRead;
+    final icon = isDelivered ? Icons.done_all_rounded : Icons.done_rounded;
+    final label = isRead ? 'Read' : isDelivered ? 'Delivered' : 'Sent';
+    final color = isRead ? const Color(0xFF53BDEB) : Colors.white70;
+
+    return Tooltip(
+      message: label,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 14, color: color),
+          const SizedBox(width: 2),
+          Text(label, style: TextStyle(fontSize: 9, color: color)),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMessagesBody() {
+    if (_loading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+
+    if (_error != null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(30),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.error_outline, size: 52, color: Colors.grey),
+              const SizedBox(height: 15),
+              Text(_error!, textAlign: TextAlign.center),
+              const SizedBox(height: 18),
+              FilledButton.icon(
+                onPressed: _loadMessages,
+                icon: const Icon(Icons.refresh),
+                label: const Text('Try Again'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return RefreshIndicator(
+      onRefresh: _loadMessages,
+      child: _messages.isEmpty
+          ? ListView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              children: [
+                const SizedBox(height: 180),
+                const Icon(Icons.forum_outlined, size: 44, color: Colors.grey),
+                const SizedBox(height: 12),
+                Center(
+                  child: Text(
+                    'Start a conversation with ' + widget.contact.name + '.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Colors.grey.shade600),
+                  ),
+                ),
+              ],
+            )
+          : ListView.builder(
+              controller: _scrollController,
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.all(18),
+              itemCount: _messages.length,
+              itemBuilder: (context, index) {
+                final message = _messages[index];
+                final isMine = message.senderId == _currentUserId;
+                final isDark = Theme.of(context).brightness == Brightness.dark;
+
+                return Align(
+                  alignment: isMine ? Alignment.centerRight : Alignment.centerLeft,
+                  child: Container(
+                    constraints: BoxConstraints(
+                      maxWidth: MediaQuery.of(context).size.width * 0.78,
+                    ),
+                    margin: const EdgeInsets.only(bottom: 10),
+                    padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 11),
+                    decoration: BoxDecoration(
+                      color: isMine
+                          ? const Color(0xFF075E54)
+                          : Theme.of(context).colorScheme.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: Column(
+                      crossAxisAlignment:
+                          isMine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          message.message,
+                          style: TextStyle(
+                            color: isMine
+                                ? Colors.white
+                                : Theme.of(context).colorScheme.onSurface,
+                          ),
+                        ),
+                        const SizedBox(height: 5),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              _formatTime(message.createdAt),
+                              style: TextStyle(
+                                fontSize: 10,
+                                color: isMine
+                                    ? Colors.white70
+                                    : (isDark ? Colors.white54 : Colors.grey.shade600),
+                              ),
+                            ),
+                            if (isMine) ...[
+                              const SizedBox(width: 7),
+                              _buildStatus(message),
+                            ],
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Scaffold(
       appBar: AppBar(
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              widget.contact.name,
-              style: const TextStyle(
-                fontWeight: FontWeight.bold,
-              ),
-            ),
+            Text(widget.contact.name,
+                style: const TextStyle(fontWeight: FontWeight.bold)),
             Text(
               widget.contact.type == 'Owner'
                   ? 'Property Owner'
                   : widget.contact.unitId.isNotEmpty
-                      ? 'Tenant • Unit ${widget.contact.unitId}'
+                      ? 'Tenant • Unit ' + widget.contact.unitId
                       : 'Tenant',
-              style: const TextStyle(
-                fontSize: 12,
-              ),
+              style: const TextStyle(fontSize: 12),
             ),
           ],
         ),
@@ -1002,17 +1169,10 @@ class _LandlordChatPageState extends State<LandlordChatPage> {
       ),
       body: Column(
         children: [
-          Expanded(
-            child: _buildMessagesBody(),
-          ),
+          Expanded(child: _buildMessagesBody()),
           SafeArea(
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(
-                12,
-                8,
-                12,
-                12,
-              ),
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
               child: Row(
                 children: [
                   Expanded(
@@ -1022,28 +1182,21 @@ class _LandlordChatPageState extends State<LandlordChatPage> {
                       minLines: 1,
                       maxLines: 4,
                       onSubmitted: (_) => _sendMessage(),
-                      decoration: InputDecoration(
+                      decoration: const InputDecoration(
                         hintText: 'Write a message...',
-                        suffixIcon: _sending
-                            ? const Padding(
-                                padding: EdgeInsets.all(12),
-                                child: SizedBox(
-                                  width: 18,
-                                  height: 18,
-                                  child:
-                                      CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                ),
-                              )
-                            : null,
                       ),
                     ),
                   ),
                   const SizedBox(width: 8),
                   IconButton.filled(
                     onPressed: _sending ? null : _sendMessage,
-                    icon: const Icon(Icons.send),
+                    icon: _sending
+                        ? const SizedBox(
+                            height: 18,
+                            width: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.send_rounded),
                   ),
                 ],
               ),
@@ -1053,123 +1206,7 @@ class _LandlordChatPageState extends State<LandlordChatPage> {
       ),
     );
   }
-
-  Widget _buildMessagesBody() {
-    if (_loading) {
-      return const Center(
-        child: CircularProgressIndicator(),
-      );
-    }
-
-    if (_error != null) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(30),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                Icons.error_outline,
-                size: 60,
-                color: Colors.grey.shade500,
-              ),
-              const SizedBox(height: 15),
-              Text(
-                _error!,
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 18),
-              FilledButton.icon(
-                onPressed: _loadMessages,
-                icon: const Icon(Icons.refresh),
-                label: const Text('Try Again'),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    if (_messages.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(30),
-          child: Text(
-            'Start a conversation with '
-            '${widget.contact.name}.',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              color: Colors.grey.shade600,
-            ),
-          ),
-        ),
-      );
-    }
-
-    return RefreshIndicator(
-      onRefresh: _loadMessages,
-      child: ListView.builder(
-        controller: _scrollController,
-        padding: const EdgeInsets.all(18),
-        itemCount: _messages.length,
-        itemBuilder: (context, index) {
-          final message = _messages[index];
-
-          final isMine = message.senderId == _currentUserId;
-
-          return Align(
-            alignment:
-                isMine ? Alignment.centerRight : Alignment.centerLeft,
-            child: Container(
-              constraints: BoxConstraints(
-                maxWidth: MediaQuery.of(context).size.width * 0.78,
-              ),
-              margin: const EdgeInsets.only(bottom: 10),
-              padding: const EdgeInsets.symmetric(
-                horizontal: 15,
-                vertical: 11,
-              ),
-              decoration: BoxDecoration(
-                color: isMine
-                    ? Theme.of(context).colorScheme.primary
-                    : Theme.of(context).colorScheme.surfaceContainerHighest,
-                borderRadius: BorderRadius.circular(16),
-              ),
-              child: Column(
-                crossAxisAlignment: isMine
-                    ? CrossAxisAlignment.end
-                    : CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    message.message,
-                    style: TextStyle(
-                      color: isMine
-                          ? Colors.white
-                          : Theme.of(context)
-                              .colorScheme
-                              .onSurface,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    _formatTime(message.createdAt),
-                    style: TextStyle(
-                      fontSize: 10,
-                      color: isMine
-                          ? Colors.white70
-                          : Colors.grey.shade600,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          );
-        },
-      ),
-    );
-  }
 }
-
 class ChatMessage {
   final String id;
   final String senderId;
