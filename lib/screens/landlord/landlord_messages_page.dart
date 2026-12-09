@@ -1099,6 +1099,67 @@ class _LandlordChatPageState extends State<LandlordChatPage> {
     }
   }
 
+  Future<void> _deleteLandlordChatMessage(
+    ChatMessage message,
+    String scope,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Delete message?'),
+        content: Text(
+          scope == 'for_everyone'
+              ? 'Delete this message for both people? This is available for 15 minutes after sending.'
+              : 'Remove this message from your view only?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      await _supabase.rpc(
+        'delete_chat_message',
+        params: {'p_message_id': message.id, 'p_scope': scope},
+      );
+      if (!mounted) return;
+      if (scope == 'for_me') {
+        setState(() {
+          _messages.removeWhere((item) => item.id == message.id);
+        });
+      } else {
+        setState(() {
+          final index = _messages.indexWhere((item) => item.id == message.id);
+          if (index >= 0) {
+            final old = _messages[index];
+            _messages[index] = ChatMessage(
+              id: old.id,
+              senderId: old.senderId,
+              receiverId: old.receiverId,
+              conversationId: old.conversationId,
+              message: 'This message was deleted',
+              createdAt: old.createdAt,
+              status: old.status,
+            );
+          }
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not delete message: $e')),
+      );
+    }
+  }
+
   void _scrollToBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!_scrollController.hasClients) return;
@@ -1236,6 +1297,34 @@ class _LandlordChatPageState extends State<LandlordChatPage> {
                               const SizedBox(width: 7),
                               _buildStatus(message),
                             ],
+                            if (message.message != 'This message was deleted')
+                              PopupMenuButton<String>(
+                                tooltip: 'Message options',
+                                padding: EdgeInsets.zero,
+                                iconSize: 17,
+                                icon: Icon(
+                                  Icons.more_horiz,
+                                  color: isMine
+                                      ? Colors.white70
+                                      : (isDark ? Colors.white54 : Colors.grey.shade600),
+                                ),
+                                onSelected: (scope) =>
+                                    _deleteLandlordChatMessage(message, scope),
+                                itemBuilder: (context) => [
+                                  const PopupMenuItem(
+                                    value: 'for_me',
+                                    child: Text('Delete for me'),
+                                  ),
+                                  if (isMine &&
+                                      DateTime.now().toUtc().difference(
+                                            message.createdAt.toUtc(),
+                                          ) <= const Duration(minutes: 15))
+                                    const PopupMenuItem(
+                                      value: 'for_everyone',
+                                      child: Text('Delete for everyone'),
+                                    ),
+                                ],
+                              ),
                           ],
                         ),
                       ],
