@@ -7286,6 +7286,7 @@ class _OwnerPaymentsPageState extends State<OwnerPaymentsPage> {
             created_at
           ''')
           .inFilter('property_id', propertyIds)
+          .eq('account_status', 'active')
           .order('created_at', ascending: false);
 
       final payments = List<Map<String, dynamic>>.from(paymentResponse);
