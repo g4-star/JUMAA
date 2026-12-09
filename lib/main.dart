@@ -12946,7 +12946,6 @@ class _SettingsPageState extends State<SettingsPage> {
           _showMessage('Request declined. Your account remains active.');
           return;
         }
-        status = 'approved';
       }
 
       final response = await Supabase.instance.client.functions.invoke(
@@ -13062,7 +13061,10 @@ class _SettingsPageState extends State<SettingsPage> {
         );
       }
     } catch (e) {
-      if (mounted) _showMessage('Account deletion request failed: $e');
+      if (mounted) {
+        _showMessage('Account deletion request failed: $e');
+        await _loadTenantDeletionRequests();
+      }
     }
   }
 
