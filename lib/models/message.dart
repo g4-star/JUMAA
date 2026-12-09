@@ -37,7 +37,6 @@ class Message {
       'content': content,
       'content_type': contentType,
       'created_at': createdAt.toIso8601String(),
-      if (deletedForEveryone) 'deleted_for_everyone_at': createdAt.toIso8601String(),
     };
   }
 }
