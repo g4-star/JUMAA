@@ -4165,7 +4165,7 @@ class _OwnerUnitsManagementPageState extends State<OwnerUnitsManagementPage> {
                       controller: rentController,
                       keyboardType: TextInputType.number,
                       decoration: const InputDecoration(
-                        labelText: 'Monthly Rent',
+                        labelText: 'Monthly Rent (required)',
                         hintText: 'e.g. 25000',
                         prefixIcon: Icon(Icons.payments_outlined),
                         border: OutlineInputBorder(),
@@ -4221,11 +4221,15 @@ class _OwnerUnitsManagementPageState extends State<OwnerUnitsManagementPage> {
                     final type = typeController.text.trim();
                     final rent = rentController.text.trim();
 
-                    if (number.isEmpty || type.isEmpty || rent.isEmpty) {
+                    final monthlyRent = double.tryParse(rent);
+                    if (number.isEmpty ||
+                        type.isEmpty ||
+                        monthlyRent == null ||
+                        monthlyRent <= 0) {
                       ScaffoldMessenger.of(context).showSnackBar(
                         const SnackBar(
                           content: Text(
-                            'Please fill in unit number, type and rent.',
+                            'Enter a unit number, unit type and monthly rent greater than KSh 0.',
                           ),
                         ),
                       );
@@ -4240,7 +4244,7 @@ class _OwnerUnitsManagementPageState extends State<OwnerUnitsManagementPage> {
                         'property_id': widget.property.id,
                         'unit_number': number,
                         'unit_type': type,
-                        'monthly_rent': double.tryParse(rent) ?? 0,
+                        'monthly_rent': monthlyRent,
                         'status': selectedStatus.toLowerCase(),
                         'description': '',
                       });
@@ -14392,6 +14396,7 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
 
   final _propertyNameController = TextEditingController();
   final _unitsController = TextEditingController();
+  final _monthlyRentController = TextEditingController();
   final _addressController = TextEditingController();
 
   static const Map<String, Map<String, List<String>>> _kenyaLocations = {
@@ -14925,6 +14930,7 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
   void dispose() {
     _propertyNameController.dispose();
     _unitsController.dispose();
+    _monthlyRentController.dispose();
     _addressController.dispose();
     super.dispose();
   }
@@ -14961,6 +14967,7 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
     final propertyName = _propertyNameController.text.trim();
     final location = _selectedArea!;
     final units = int.parse(_unitsController.text.trim());
+    final monthlyRent = double.parse(_monthlyRentController.text.trim());
     final address = _addressController.text.trim();
 
     setState(() {
@@ -14989,27 +14996,24 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
           .select()
           .single();
 
-      await OpenNestStore.loadOwnerPropertiesFromSupabase();
-
       final propertyId = inserted['id']?.toString() ?? '';
-
-      if (propertyId.isNotEmpty) {
-        for (int i = 1; i <= units; i++) {
-          OpenNestStore.ownerApartments.add(
-            Apartment(
-              id: '${propertyId}_unit_$i',
-              propertyId: propertyId,
-              propertyName: propertyName,
-              number: i.toString(),
-              type: 'Apartment',
-              rent: '0',
-              status: 'Vacant',
-              location: location,
-              description: '',
-            ),
-          );
-        }
+      if (propertyId.isEmpty) {
+        throw Exception('The property was created but its ID was not returned.');
       }
+
+      final unitRows = List.generate(
+        units,
+        (index) => {
+          'property_id': propertyId,
+          'unit_number': '${index + 1}',
+          'unit_type': 'Apartment',
+          'description': '',
+          'monthly_rent': monthlyRent,
+          'status': 'vacant',
+        },
+      );
+      await OpenNestStore.supabase.from('units').insert(unitRows);
+      await OpenNestStore.loadOwnerPropertiesFromSupabase();
 
       if (!mounted) return;
 
@@ -15238,6 +15242,27 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
             const SizedBox(height: 14),
 
             TextFormField(
+              controller: _monthlyRentController,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              decoration: const InputDecoration(
+                labelText: 'Default Monthly Rent per Unit (KSh)',
+                hintText: 'e.g. 10000',
+                prefixIcon: Icon(Icons.payments_outlined),
+                helperText: 'This starting rent is applied to each new unit. You can edit rents individually later.',
+                border: OutlineInputBorder(),
+              ),
+              validator: (value) {
+                final amount = double.tryParse(value?.trim() ?? '');
+                if (amount == null || amount <= 0) {
+                  return 'Enter a monthly rent greater than KSh 0';
+                }
+                return null;
+              },
+            ),
+
+            const SizedBox(height: 14),
+
+            TextFormField(
               controller: _addressController,
               maxLines: 2,
               decoration: const InputDecoration(
@@ -15354,6 +15379,7 @@ class _RegisterApartmentPageState extends State<RegisterApartmentPage> {
 
   final _propertyNameController = TextEditingController();
   final _unitsController = TextEditingController();
+  final _monthlyRentController = TextEditingController();
   final _addressController = TextEditingController();
 
   String? _selectedCounty;
@@ -15862,6 +15888,7 @@ class _RegisterApartmentPageState extends State<RegisterApartmentPage> {
     _confirmPasswordController.dispose();
     _propertyNameController.dispose();
     _unitsController.dispose();
+    _monthlyRentController.dispose();
     _addressController.dispose();
     super.dispose();
   }
@@ -15888,6 +15915,7 @@ class _RegisterApartmentPageState extends State<RegisterApartmentPage> {
 
     final propertyName = _propertyNameController.text.trim();
     final location = _selectedArea!;
+    final monthlyRent = double.parse(_monthlyRentController.text.trim());
     final address = _addressController.text.trim();
 
     setState(() {
@@ -15998,7 +16026,7 @@ class _RegisterApartmentPageState extends State<RegisterApartmentPage> {
             'unit_number': '${index + 1}',
             'unit_type': 'Apartment',
             'description': '',
-            'monthly_rent': 0,
+            'monthly_rent': monthlyRent,
             'status': 'vacant',
           },
         );
@@ -16538,6 +16566,21 @@ class _RegisterApartmentPageState extends State<RegisterApartmentPage> {
                   return 'Enter a valid number';
                 }
 
+                return null;
+              },
+            ),
+
+            _field(
+              controller: _monthlyRentController,
+              label: 'Default Monthly Rent per Unit (KSh)',
+              hint: 'e.g. 10000',
+              icon: Icons.payments_outlined,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              validator: (value) {
+                final amount = double.tryParse(value?.trim() ?? '');
+                if (amount == null || amount <= 0) {
+                  return 'Enter a monthly rent greater than KSh 0';
+                }
                 return null;
               },
             ),
