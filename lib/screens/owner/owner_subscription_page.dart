@@ -18,6 +18,7 @@ class _OwnerSubscriptionPageState extends State<OwnerSubscriptionPage> {
   Map<String, dynamic>? _subscription;
   List<Map<String, dynamic>> _properties = [];
   List<Map<String, dynamic>> _payments = [];
+  List<Map<String, dynamic>> _legacyPayments = [];
 
   @override
   void initState() {
@@ -58,6 +59,11 @@ class _OwnerSubscriptionPageState extends State<OwnerSubscriptionPage> {
     return '${local.day} ${months[local.month - 1]} ${local.year}';
   }
 
+  double get _legacyCreditPending =>
+      (_number(_subscription?['legacy_credit_amount']) -
+              _number(_subscription?['legacy_credit_reviewed_amount']))
+          .clamp(0, double.infinity)
+          .toDouble();
   double get _credit => _number(_subscription?['credit_balance']);
   double get _outstanding => _number(_subscription?['outstanding_balance']);
   double get _currentFee => _number(_subscription?['current_monthly_fee']);
@@ -125,11 +131,19 @@ class _OwnerSubscriptionPageState extends State<OwnerSubscriptionPage> {
           .order('created_at', ascending: false)
           .limit(20);
 
+      final legacyPaymentRows = await _supabase
+          .from('subscription_payments')
+          .select('id,amount,status,reference,paid_at,created_at')
+          .eq('owner_id', user.id)
+          .order('created_at', ascending: false)
+          .limit(20);
+
       if (!mounted) return;
       setState(() {
         _subscription = Map<String, dynamic>.from(subscriptionResponse);
         _properties = breakdown;
         _payments = List<Map<String, dynamic>>.from(paymentRows);
+        _legacyPayments = List<Map<String, dynamic>>.from(legacyPaymentRows);
         _amountController.text = _amountDue.toStringAsFixed(2).replaceFirst(RegExp(r'\.00$'), '');
         _loading = false;
       });
@@ -279,6 +293,12 @@ class _OwnerSubscriptionPageState extends State<OwnerSubscriptionPage> {
                               _summaryTile('Combined monthly rental value', _money(_subscription?['current_monthly_rent'])),
                               _summaryTile('Current monthly subscription', _money(_subscription?['current_monthly_fee'])),
                               _summaryTile('Available advance credit', _money(_credit), valueColor: Colors.green),
+                              if (_legacyCreditPending > 0)
+                                _summaryTile(
+                                  'Previous subscription credit awaiting review',
+                                  _money(_legacyCreditPending),
+                                  valueColor: Colors.orange,
+                                ),
                               _summaryTile('Outstanding balance', _money(_outstanding), valueColor: _outstanding > 0 ? Colors.red : Colors.green),
                               _summaryTile('Next renewal date', _date(_subscription?['next_payment_at'])),
                               if (hasUpcomingChange) ...[
@@ -348,6 +368,20 @@ class _OwnerSubscriptionPageState extends State<OwnerSubscriptionPage> {
                         const Card(child: Padding(padding: EdgeInsets.all(16), child: Text('No owner-account subscription payments yet.')))
                       else
                         ..._payments.map(_paymentCard),
+                      if (_legacyPayments.isNotEmpty) ...[
+                        const SizedBox(height: 16),
+                        Text('Previous property subscription payments', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w900)),
+                        const SizedBox(height: 8),
+                        ..._legacyPayments.map((payment) => Card(
+                          margin: const EdgeInsets.only(bottom: 8),
+                          child: ListTile(
+                            leading: const Icon(Icons.history),
+                            title: Text(_money(payment['amount']), style: const TextStyle(fontWeight: FontWeight.w800)),
+                            subtitle: Text('${(payment['status'] ?? 'unknown').toString().toUpperCase()} • ${_date(payment['paid_at'] ?? payment['created_at'])}'),
+                            trailing: const Text('Previous', style: TextStyle(fontSize: 11)),
+                          ),
+                        )),
+                      ],
                     ],
                   ),
                 ),
