@@ -215,13 +215,16 @@ Deno.serve(async (req: Request) => {
       }
 
       for (const key of [...new Set(keys)]) {
+        const eventDueAt = key.startsWith("extension_")
+          ? sub.temporary_access_until
+          : sub.next_payment_at;
         const insertResponse = await db("owner_subscription_reminder_events?on_conflict=owner_subscription_id,due_at,reminder_key", {
           method: "POST",
           headers: { Prefer: "resolution=ignore-duplicates,return=minimal" },
           body: JSON.stringify({
             owner_subscription_id: sub.id,
             owner_id: sub.owner_id,
-            due_at: sub.next_payment_at,
+            due_at: eventDueAt,
             reminder_key: key,
             status: "pending",
           }),
@@ -282,9 +285,7 @@ Deno.serve(async (req: Request) => {
         let pushSentAt = event.push_sent_at;
         let emailSentAt = event.email_sent_at;
 
-        // The database renewal worker already writes the in-app suspension
-        // notice. Do not duplicate it here; this worker completes push/email.
-        if (!inAppSentAt && event.reminder_key !== "suspended") {
+        if (!inAppSentAt) {
           const notificationResponse = await db("owner_notifications", {
             method: "POST",
             headers: { Prefer: "return=minimal" },
