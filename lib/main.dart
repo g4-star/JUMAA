@@ -32,6 +32,7 @@ import 'models/tenant.dart';
 import 'screens/admin/admin_dashboard.dart';
 import 'screens/landlord/landlord_dashboard.dart';
 import 'screens/tenant/tenant_rent_collection_page.dart';
+import 'screens/chat/chat_screen.dart';
 import 'screens/jumaa_owner/jumaa_owner_dashboard.dart';
 import 'screens/jumaa_owner/owner_rent_collection_page.dart';
 import 'services/booking_service.dart';
@@ -4602,6 +4603,7 @@ class PublicPropertyDetailsPage extends StatefulWidget {
 
 class _PublicPropertyDetailsPageState extends State<PublicPropertyDetailsPage> {
   bool _bookingSubmitting = false;
+  bool _openingChat = false;
   final PageController _pageController = PageController();
 
   int _currentPhoto = 0;
@@ -4871,6 +4873,30 @@ class _PublicPropertyDetailsPageState extends State<PublicPropertyDetailsPage> {
                       ),
                     ],
                   ),
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: _openingChat ? null : _messageLandlord,
+                      icon: _openingChat
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.chat_bubble_outline_rounded),
+                      label: const Text(
+                        'MESSAGE LANDLORD',
+                        style: TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(vertical: 16),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -5113,6 +5139,74 @@ class _PublicPropertyDetailsPageState extends State<PublicPropertyDetailsPage> {
 
   void _openBookingForm() {
     _showBookingDialog();
+  }
+
+  Future<void> _messageLandlord() async {
+    final user = OpenNestStore.supabase.auth.currentUser;
+    if (user == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Sign in to message this property\'s landlord.'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      await Navigator.push(
+        context,
+        MaterialPageRoute(builder: (_) => const JUMAALoginPage()),
+      );
+      return;
+    }
+
+    if (_openingChat) return;
+    setState(() => _openingChat = true);
+
+    try {
+      // This server-side directory returns only contacts the signed-in
+      // account is permitted to message for this specific property.
+      final response = await OpenNestStore.supabase.rpc(
+        'get_messaging_contacts',
+        params: {'p_property_id': widget.property.id},
+      );
+      final contacts = List<Map<String, dynamic>>.from(response);
+      final landlord = contacts.cast<Map<String, dynamic>?>().firstWhere(
+        (contact) =>
+            contact?['role']?.toString().trim().toLowerCase() == 'landlord' &&
+            contact?['can_chat'] == true,
+        orElse: () => null,
+      );
+
+      final landlordId = landlord?['profile_id']?.toString() ?? '';
+      if (landlordId.isEmpty) {
+        throw Exception(
+          'This account is not permitted to message the landlord for this property.',
+        );
+      }
+
+      if (!mounted) return;
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => ChatScreen(
+            propertyId: widget.property.id,
+            landlordId: landlordId,
+            otherUserName:
+                landlord?['display_name']?.toString() ?? 'Landlord',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            e.toString().replaceFirst('Exception: ', ''),
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _openingChat = false);
+    }
   }
 
   Future<void> _showPropertyLocation() async {
