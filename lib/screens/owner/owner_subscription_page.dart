@@ -299,7 +299,18 @@ class _OwnerSubscriptionPageState extends State<OwnerSubscriptionPage> with Widg
 
   @override
   Widget build(BuildContext context) {
-    final status = _subscription?['status']?.toString().toUpperCase() ?? '—';
+    final rawStatus = _subscription?['status']?.toString().toLowerCase() ?? '';
+    final temporaryAccessUntil = DateTime.tryParse(
+      _subscription?['temporary_access_until']?.toString() ?? '',
+    );
+    final hasTemporaryAccess = rawStatus == 'suspended' &&
+        temporaryAccessUntil != null &&
+        temporaryAccessUntil.isAfter(DateTime.now());
+    final status = hasTemporaryAccess
+        ? 'TEMPORARY ACCESS'
+        : rawStatus.isEmpty
+            ? '—'
+            : rawStatus.toUpperCase();
     final hasUpcomingChange = _upcomingFee != _currentFee ||
         _number(_subscription?['upcoming_monthly_rent']) != _number(_subscription?['current_monthly_rent']);
 
@@ -356,6 +367,12 @@ class _OwnerSubscriptionPageState extends State<OwnerSubscriptionPage> with Widg
                               _summaryTile('Amount due now', _money(_amountDue), valueColor: _amountDue > 0 ? Colors.red : Colors.green),
                               _summaryTile('Next expected payment', _money(_nextExpectedPayment)),
                               _summaryTile('Next renewal date', _date(_subscription?['next_payment_at'])),
+                              if (hasTemporaryAccess)
+                                _summaryTile(
+                                  'Temporary full access until',
+                                  _date(_subscription?['temporary_access_until']),
+                                  valueColor: Colors.orange,
+                                ),
                               if (hasUpcomingChange) ...[
                                 const Divider(),
                                 Text('Upcoming subscription change', style: TextStyle(fontWeight: FontWeight.w800, color: Theme.of(context).colorScheme.primary)),
