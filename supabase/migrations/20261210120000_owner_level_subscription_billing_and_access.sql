@@ -1082,6 +1082,25 @@ begin
 end;
 $$;
 
+do $
+declare
+  v_table text;
+  v_tables text[] := array[
+    'bookings','booking_requests','rent_charge_records',
+    'rent_payment_allocations','rent_payment_records','rent_reminders',
+    'payments','maintenance_requests','property_boosts',
+    'subscriptions','subscription_payments'
+  ];
+begin
+  foreach v_table in array v_tables loop
+    execute format('drop policy if exists "JUMAA subscription gate select" on public.%I', v_table);
+    execute format(
+      'create policy "JUMAA subscription gate select" on public.%I as restrictive for select to authenticated using (public.jumaa_subscription_writes_allowed())',
+      v_table
+    );
+  end loop;
+end;
+$;
 -- Keep landlords and tenants able to update their own account settings while
 -- blocking them from modifying another user's record during a restriction.
 drop policy if exists "JUMAA subscription gate landlord insert" on public.landlords;
