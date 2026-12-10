@@ -403,7 +403,7 @@ returns trigger
 language plpgsql
 security definer
 set search_path = ''
-as $
+as $$
 declare
   v_owner_name text;
   v_admin record;
@@ -449,7 +449,7 @@ create or replace function public.require_positive_jumaa_unit_rent()
 returns trigger
 language plpgsql
 set search_path = ''
-as $
+as $$
 begin
   if coalesce(nullif(new.monthly_rent, 0), nullif(new.rent, 0), 0) <= 0 then
     raise exception 'Enter a monthly rent greater than zero for every rentable unit.';
@@ -471,7 +471,7 @@ returns jsonb
 language plpgsql
 security definer
 set search_path = ''
-as $
+as $$
 declare
   v_owner uuid := auth.uid();
   v_property public.properties%rowtype;
@@ -647,7 +647,7 @@ language sql
 immutable
 strict
 set search_path = ''
-as $
+as $$
   select (
     date_trunc('month', p_date)::date
     + make_interval(months => p_months)
@@ -1021,7 +1021,7 @@ returns jsonb
 language plpgsql
 security definer
 set search_path = ''
-as $
+as $$
 declare
   v_admin uuid := auth.uid();
   v_sub public.owner_subscriptions%rowtype;
@@ -1124,7 +1124,7 @@ language sql
 stable
 security definer
 set search_path = ''
-as $
+as $$
   select exists (
     select 1
     from public.properties p
@@ -1143,7 +1143,7 @@ returns trigger
 language plpgsql
 security definer
 set search_path = ''
-as $
+as $$
 declare
   v_user uuid := auth.uid();
   v_role text;
@@ -1195,7 +1195,7 @@ returns trigger
 language plpgsql
 security definer
 set search_path = ''
-as $
+as $$
 declare
   v_user uuid := auth.uid();
   v_role text;
