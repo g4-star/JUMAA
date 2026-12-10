@@ -293,11 +293,11 @@ begin
     if v_existing.last_change_notification_at is null
        or v_existing.last_change_notification_at < now() - interval '10 minutes'
        or v_existing.last_change_notification_id is null then
-      insert into public.owner_notifications (
-        owner_id, title, message, notification_type, is_read
+      insert into public.notifications (
+        user_id, title, message, type, is_read, sender_type, sender_name
       ) values (
         p_owner_id, 'Your upcoming JUMAA subscription has changed', v_message,
-        'subscription_upcoming_change', false
+        'subscription_upcoming_change', false, 'jumaa', 'JUMAA'
       ) returning id into v_notification_id;
 
       update public.owner_subscriptions
@@ -305,10 +305,10 @@ begin
           last_change_notification_id = v_notification_id
       where id = v_existing.id;
     else
-      update public.owner_notifications
+      update public.notifications
       set message = v_message
       where id = v_existing.last_change_notification_id
-        and owner_id = p_owner_id;
+        and user_id = p_owner_id;
     end if;
   end if;
 end;
@@ -389,6 +389,53 @@ begin
   end loop;
 end;
 $$;
+
+create or replace function public.notify_jumaa_owner_subscription_assistance_request()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $
+declare
+  v_owner_name text;
+  v_admin record;
+begin
+  if new.request_type <> 'subscription_extension' then
+    return new;
+  end if;
+
+  select coalesce(p.full_name, p.email, 'Property owner')
+  into v_owner_name
+  from public.profiles p
+  where p.id = new.owner_id;
+
+  for v_admin in
+    select p.id from public.profiles p where lower(p.role) = 'jumaa_owner'
+  loop
+    insert into public.notifications (
+      user_id, title, message, type, is_read, sender_type, sender_name
+    ) values (
+      v_admin.id,
+      'New subscription assistance request',
+      v_owner_name || ' has requested temporary JUMAA account access. Open Owner Subscriptions to review the request.',
+      'subscription_assistance_request',
+      false,
+      'owner',
+      v_owner_name
+    );
+  end loop;
+
+  return new;
+end;
+$;
+
+revoke all on function public.notify_jumaa_owner_subscription_assistance_request() from public, anon, authenticated;
+drop trigger if exists jumaa_owner_subscription_assistance_request on public.owner_requests;
+create trigger jumaa_owner_subscription_assistance_request
+after insert on public.owner_requests
+for each row
+when (new.request_type = 'subscription_extension')
+execute function public.notify_jumaa_owner_subscription_assistance_request();
 
 create or replace function public.get_jumaa_account_access_state()
 returns jsonb
@@ -556,14 +603,13 @@ begin
           r.id, r.owner_id, 'suspension', 0, r.outstanding_balance,
           'Account access was restricted after the 24-hour post-renewal payment window.'
         );
-        insert into public.owner_notifications (
-          owner_id, title, message, notification_type, is_read
+        insert into public.notifications (
+          user_id, title, message, type, is_read, sender_type, sender_name
         ) values (
           r.owner_id,
           'JUMAA subscription account suspended',
           'Your JUMAA subscription remains unpaid after the 24-hour payment window. Your owner account is now in restricted mode. You can still access Messages, Settings and Subscriptions to pay or request temporary access.',
-          'subscription_suspended',
-          false
+          'subscription_suspended', false, 'jumaa', 'JUMAA'
         );
         v_suspended := v_suspended + 1;
       end if;
@@ -756,16 +802,15 @@ begin
       rejection_reason = null, updated_at = now()
   where id = v_request.id;
 
-  insert into public.owner_notifications (
-    owner_id, title, message, notification_type, is_read
+  insert into public.notifications (
+    user_id, title, message, type, is_read, sender_type, sender_name
   ) values (
     v_request.owner_id,
     'Temporary JUMAA account access approved',
     'Your request has been approved. Your full JUMAA account access is available until '
       || to_char(p_expires_at at time zone 'Africa/Nairobi', 'DD Mon YYYY HH24:MI')
       || '. Your subscription balance is still outstanding and must be paid before the extension expires.',
-    'subscription_access_extension',
-    false
+    'subscription_access_extension', false, 'jumaa_owner', 'JUMAA Support'
   );
 
   insert into public.owner_subscription_ledger (
@@ -811,14 +856,13 @@ begin
 
   if not found then raise exception 'Pending subscription assistance request not found.'; end if;
 
-  insert into public.owner_notifications (
-    owner_id, title, message, notification_type, is_read
+  insert into public.notifications (
+    user_id, title, message, type, is_read, sender_type, sender_name
   ) values (
     v_request.owner_id,
     'JUMAA subscription assistance request update',
     'Your temporary access request was not approved. Reason: ' || trim(p_reason),
-    'subscription_access_request',
-    false
+    'subscription_access_request', false, 'jumaa_owner', 'JUMAA Support'
   );
 
   return jsonb_build_object('success', true, 'request_id', v_request.id);
