@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:firebase_messaging/firebase_messaging.dart';
@@ -25,6 +27,28 @@ class NotificationService {
 
   bool _initialized = false;
 
+  static final StreamController<Map<String, dynamic>> _notificationTapController =
+      StreamController<Map<String, dynamic>>.broadcast();
+  static Map<String, dynamic>? _pendingNotificationTap;
+
+  Stream<Map<String, dynamic>> get notificationTapStream =>
+      _notificationTapController.stream;
+
+  Map<String, dynamic>? takePendingNotificationTap() {
+    final pending = _pendingNotificationTap;
+    _pendingNotificationTap = null;
+    return pending;
+  }
+
+  static void _emitNotificationTap(Map<String, dynamic> data) {
+    if (data.isEmpty) return;
+    if (_notificationTapController.hasListener) {
+      _notificationTapController.add(data);
+    } else {
+      _pendingNotificationTap = data;
+    }
+  }
+
   Future<void> initialize() async {
     if (_initialized) return;
 
@@ -40,6 +64,18 @@ class NotificationService {
 
       await _localNotifications.initialize(
         settings: initializationSettings,
+        onDidReceiveNotificationResponse: (response) {
+          final payload = response.payload;
+          if (payload == null || payload.isEmpty) return;
+          try {
+            final decoded = jsonDecode(payload);
+            if (decoded is Map) {
+              _emitNotificationTap(Map<String, dynamic>.from(decoded));
+            }
+          } catch (error) {
+            debugPrint('Could not decode notification action payload: $error');
+          }
+        },
       );
 
       final androidPlugin = _localNotifications
@@ -50,6 +86,14 @@ class NotificationService {
       // Show a local notification while the app is open. Android uses the
       // same high-importance channel as background FCM messages.
       FirebaseMessaging.onMessage.listen(_showForegroundNotification);
+
+      FirebaseMessaging.onMessageOpenedApp.listen((message) {
+        _emitNotificationTap(Map<String, dynamic>.from(message.data));
+      });
+      final initialMessage = await _messaging.getInitialMessage();
+      if (initialMessage != null) {
+        _emitNotificationTap(Map<String, dynamic>.from(initialMessage.data));
+      }
 
       _messaging.onTokenRefresh.listen((token) async {
         if (_supabase.auth.currentUser != null) {
@@ -92,7 +136,7 @@ class NotificationService {
             presentSound: true,
           ),
         ),
-        payload: message.data.isEmpty ? null : message.data.toString(),
+        payload: message.data.isEmpty ? null : jsonEncode(message.data),
       );
     } catch (e) {
       debugPrint('Foreground notification display failed: $e');
