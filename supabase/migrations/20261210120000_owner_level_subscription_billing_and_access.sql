@@ -825,6 +825,8 @@ declare
   v_applied numeric(12,2) := 0;
   v_fee numeric(12,2);
   v_due timestamptz;
+  v_original_due timestamptz;
+  v_payment_applied numeric(12,2);
   v_months integer := 0;
 begin
   select * into v_payment
@@ -852,6 +854,7 @@ begin
   -- payments made early during the current paid period.
   v_fee := v_account.next_monthly_fee;
   v_due := v_account.next_payment_at;
+  v_original_due := v_due;
 
   if v_fee > 0 then
     while v_funds >= v_fee and v_months < 120 loop
@@ -882,8 +885,13 @@ begin
       updated_at = now()
   where owner_id = v_payment.owner_id;
 
+  v_payment_applied := greatest(
+    v_payment.amount - greatest(v_funds - v_original_credit, 0),
+    0
+  );
+
   update public.owner_subscription_payments
-  set amount_applied = v_applied,
+  set amount_applied = v_payment_applied,
       credit_generated = greatest(v_funds - v_original_credit, 0),
       settled_at = now()
   where id = v_payment.id;
@@ -893,9 +901,28 @@ begin
     credit_balance_after, next_payment_at_after, description
   ) values (
     v_payment.owner_id, v_payment.id, 'payment_received',
-    v_payment.amount, v_applied, v_funds, v_due,
-    'Verified Paystack subscription payment; full billing months funded are applied first and any remainder remains as account credit.'
+    v_payment.amount, v_payment_applied, v_funds, v_due,
+    'Verified Paystack payment received. Any unused amount remains in the owner subscription credit balance.'
   );
+
+  if v_applied > 0 then
+    insert into public.owner_subscription_ledger (
+      owner_id, payment_id, entry_type, amount, amount_applied,
+      credit_balance_after, next_payment_at_after, description
+    ) values (
+      v_payment.owner_id, v_payment.id, 'subscription_applied',
+      -v_applied, v_applied, v_funds, v_due,
+      'Subscription fees funded from the combination of existing account credit and this verified payment.'
+    );
+    update public.owner_subscription_reminder_events
+    set status = 'cancelled', locked_at = null
+    where owner_id = v_payment.owner_id
+      and status in ('pending','failed')
+      and (
+        (due_at = v_original_due and event_type <> 'extension_ending')
+        or event_type = 'extension_ending'
+      );
+  end if;
 
   insert into public.notifications (
     user_id, title, message, type, is_read, sender_type, sender_name, action_route
