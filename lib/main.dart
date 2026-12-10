@@ -4640,19 +4640,17 @@ class _OwnerEditUnitPageState extends State<OwnerEditUnitPage> {
   late final TextEditingController numberController;
   late final TextEditingController typeController;
   late final TextEditingController rentController;
-  late final TextEditingController tenantController;
-
   late String selectedStatus;
+  bool _saving = false;
 
   @override
   void initState() {
     super.initState();
-
     numberController = TextEditingController(text: widget.unit.number);
     typeController = TextEditingController(text: widget.unit.type);
-    rentController = TextEditingController(text: widget.unit.rent);
-    tenantController = TextEditingController(text: widget.unit.tenant);
-
+    rentController = TextEditingController(
+      text: widget.unit.rent.replaceAll('KSh ', '').replaceAll(',', ''),
+    );
     selectedStatus = widget.unit.status;
   }
 
@@ -4661,25 +4659,69 @@ class _OwnerEditUnitPageState extends State<OwnerEditUnitPage> {
     numberController.dispose();
     typeController.dispose();
     rentController.dispose();
-    tenantController.dispose();
     super.dispose();
   }
 
-  void saveUnit() {
-    widget.unit.number = numberController.text.trim();
-    widget.unit.type = typeController.text.trim();
-    widget.unit.rent = rentController.text.trim();
-    widget.unit.tenant = tenantController.text.trim();
-    widget.unit.status = selectedStatus;
-
-    Navigator.pop(context);
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Unit updated successfully.'),
-        behavior: SnackBarBehavior.floating,
-      ),
+  Future<void> saveUnit() async {
+    final number = numberController.text.trim();
+    final type = typeController.text.trim();
+    final monthlyRent = double.tryParse(
+      rentController.text.trim().replaceAll(',', ''),
     );
+
+    if (number.isEmpty || type.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Enter the unit number and type.')),
+      );
+      return;
+    }
+    if (monthlyRent == null ||
+        !monthlyRent.isFinite ||
+        monthlyRent <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Enter a monthly rent greater than zero.')),
+      );
+      return;
+    }
+
+    setState(() => _saving = true);
+    try {
+      final values = {
+        'unit_number': number,
+        'unit_type': type,
+        'monthly_rent': monthlyRent,
+        'rent': monthlyRent,
+        'status': selectedStatus.toLowerCase(),
+      };
+
+      if (widget.unit.id.isNotEmpty) {
+        await OpenNestStore.supabase
+            .from('units')
+            .update(values)
+            .eq('id', widget.unit.id);
+      } else {
+        await OpenNestStore.supabase
+            .from('units')
+            .update(values)
+            .eq('property_id', widget.unit.propertyId)
+            .eq('unit_number', widget.unit.number);
+      }
+
+      widget.unit.number = number;
+      widget.unit.type = type;
+      widget.unit.rent = monthlyRent.toString();
+      widget.unit.status = selectedStatus;
+
+      await OpenNestStore.loadOwnerPropertiesFromSupabase();
+      if (!mounted) return;
+      Navigator.pop(context, true);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _saving = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not update unit: $error')),
+      );
+    }
   }
 
   @override
@@ -4702,9 +4744,7 @@ class _OwnerEditUnitPageState extends State<OwnerEditUnitPage> {
               border: OutlineInputBorder(),
             ),
           ),
-
           const SizedBox(height: 14),
-
           TextField(
             controller: typeController,
             decoration: const InputDecoration(
@@ -4713,31 +4753,18 @@ class _OwnerEditUnitPageState extends State<OwnerEditUnitPage> {
               border: OutlineInputBorder(),
             ),
           ),
-
           const SizedBox(height: 14),
-
           TextField(
             controller: rentController,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
             decoration: const InputDecoration(
-              labelText: 'Rent',
+              labelText: 'Monthly rent',
               prefixIcon: Icon(Icons.payments_outlined),
+              helperText: 'Changes update the upcoming subscription calculation.',
               border: OutlineInputBorder(),
             ),
           ),
-
           const SizedBox(height: 14),
-
-          TextField(
-            controller: tenantController,
-            decoration: const InputDecoration(
-              labelText: 'Tenant',
-              prefixIcon: Icon(Icons.person_outline),
-              border: OutlineInputBorder(),
-            ),
-          ),
-
-          const SizedBox(height: 18),
-
           DropdownButtonFormField<String>(
             initialValue: selectedStatus,
             decoration: const InputDecoration(
@@ -4748,32 +4775,28 @@ class _OwnerEditUnitPageState extends State<OwnerEditUnitPage> {
             items: const [
               DropdownMenuItem(value: 'Vacant', child: Text('Vacant')),
               DropdownMenuItem(value: 'Occupied', child: Text('Occupied')),
-              DropdownMenuItem(
-                value: 'Maintenance',
-                child: Text('Maintenance'),
-              ),
+              DropdownMenuItem(value: 'Maintenance', child: Text('Maintenance')),
               DropdownMenuItem(value: 'Reserved', child: Text('Reserved')),
             ],
-            onChanged: (value) {
-              if (value != null) {
-                setState(() {
-                  selectedStatus = value;
-                });
-              }
-            },
+            onChanged: _saving
+                ? null
+                : (value) {
+                    if (value != null) setState(() => selectedStatus = value);
+                  },
           ),
-
           const SizedBox(height: 25),
-
           SizedBox(
             width: double.infinity,
             child: FilledButton.icon(
-              onPressed: saveUnit,
-              icon: const Icon(Icons.save_outlined),
-              label: const Padding(
-                padding: EdgeInsets.symmetric(vertical: 14),
-                child: Text('SAVE UNIT'),
-              ),
+              onPressed: _saving ? null : saveUnit,
+              icon: _saving
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.save_outlined),
+              label: Text(_saving ? 'Saving…' : 'SAVE UNIT'),
             ),
           ),
         ],
@@ -4782,7 +4805,6 @@ class _OwnerEditUnitPageState extends State<OwnerEditUnitPage> {
   }
 }
 
-// ============================================================
 // APARTMENTS SCREEN
 // ============================================================
 
