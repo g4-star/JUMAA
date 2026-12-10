@@ -690,7 +690,7 @@ begin
       update public.owner_subscriptions
       set current_monthly_rent = upcoming_monthly_rent,
           current_monthly_fee = v_fee,
-          credit_balance = 0,
+          credit_balance = greatest(v_credit - v_fee, 0),
           outstanding_balance = v_due,
           status = case when v_due = 0 then 'active' else 'past_due' end,
           paid_through_at = case when v_due = 0 then next_payment_at else paid_through_at end,
@@ -706,7 +706,7 @@ begin
           owner_subscription_id, owner_id, entry_type, amount, balance_after,
           period_start, period_end, description
         ) values (
-          r.id, r.owner_id, 'credit_applied', -least(v_credit, v_fee), 0,
+          r.id, r.owner_id, 'credit_applied', -least(v_credit, v_fee), greatest(v_credit - v_fee, 0),
           r.next_payment_at::date, public.jumaa_add_months(r.next_payment_at::date, 1),
           'Advance subscription credit applied to the renewal.'
         );
