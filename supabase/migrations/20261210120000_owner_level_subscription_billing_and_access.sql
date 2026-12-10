@@ -1082,7 +1082,7 @@ begin
 end;
 $$;
 
-do $
+do $policy$
 declare
   v_table text;
   v_tables text[] := array[
@@ -1100,7 +1100,7 @@ begin
     );
   end loop;
 end;
-$;
+$policy$;
 -- Keep landlords and tenants able to update their own account settings while
 -- blocking them from modifying another user's record during a restriction.
 drop policy if exists "JUMAA subscription gate landlord insert" on public.landlords;
