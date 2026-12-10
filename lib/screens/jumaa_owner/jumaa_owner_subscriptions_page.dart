@@ -87,6 +87,88 @@ class _JumaaOwnerSubscriptionsPageState extends State<JumaaOwnerSubscriptionsPag
     }
   }
 
+  double _legacyPending(Map<String, dynamic> row) {
+    final total = double.tryParse(row['legacy_credit_amount']?.toString() ?? '') ?? 0;
+    final reviewed = double.tryParse(row['legacy_credit_reviewed_amount']?.toString() ?? '') ?? 0;
+    return (total - reviewed).clamp(0, double.infinity).toDouble();
+  }
+
+  Future<void> _reviewLegacyCredit(Map<String, dynamic> row) async {
+    final ownerId = row['owner_id']?.toString() ?? '';
+    final available = _legacyPending(row);
+    if (ownerId.isEmpty || available <= 0) return;
+    final amountController = TextEditingController(
+      text: available.toStringAsFixed(2).replaceFirst(RegExp(r'\\.00$'), ''),
+    );
+    final reasonController = TextEditingController();
+    final result = await showDialog<Map<String, String>>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Review historical subscription credit'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('Unreviewed historical credit: ${_money(available)}'),
+            const SizedBox(height: 12),
+            TextField(
+              controller: amountController,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              decoration: const InputDecoration(labelText: 'Amount to approve (KSh)', border: OutlineInputBorder()),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: reasonController,
+              minLines: 2,
+              maxLines: 4,
+              decoration: const InputDecoration(labelText: 'Review reason', border: OutlineInputBorder()),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, {
+              'amount': amountController.text.trim(),
+              'reason': reasonController.text.trim(),
+            }),
+            child: const Text('Approve credit'),
+          ),
+        ],
+      ),
+    );
+    amountController.dispose();
+    reasonController.dispose();
+    if (result == null) return;
+    final amount = double.tryParse(result['amount'] ?? '');
+    final reason = result['reason'] ?? '';
+    if (amount == null || amount <= 0 || reason.length < 5) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Enter a valid amount and a review reason of at least five characters.')),
+        );
+      }
+      return;
+    }
+    try {
+      await _supabase.rpc('review_jumaa_owner_legacy_credit', params: {
+        'p_owner_id': ownerId,
+        'p_approved_amount': amount,
+        'p_reason': reason,
+      });
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Historical credit approved and owner notified.')),
+      );
+      await _load();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(error.toString().replaceFirst('Exception: ', ''))),
+        );
+      }
+    }
+  }
+
   Widget _subscriptionCard(Map<String, dynamic> row) {
     final ownerId = row['owner_id']?.toString() ?? '';
     final owner = _owners[ownerId] ?? {};
@@ -130,6 +212,18 @@ class _JumaaOwnerSubscriptionsPageState extends State<JumaaOwnerSubscriptionsPag
             _detail('Upcoming monthly subscription', _money(row['upcoming_monthly_fee'])),
             _detail('Advance credit', _money(row['credit_balance'])),
             _detail('Outstanding balance', _money(row['outstanding_balance'])),
+            _detail('Historical credit awaiting review', _money(_legacyPending(row))),
+            if (_legacyPending(row) > 0) ...[
+              const SizedBox(height: 10),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: () => _reviewLegacyCredit(row),
+                  icon: const Icon(Icons.fact_check_outlined),
+                  label: const Text('Review historical credit'),
+                ),
+              ),
+            ],
             _detail('Next renewal', _date(row['next_payment_at'])),
             if (row['temporary_access_until'] != null)
               _detail('Temporary access until', _date(row['temporary_access_until'])),
