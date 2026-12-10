@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../models/message.dart';
@@ -96,6 +98,7 @@ class _ChatScreenState extends State<ChatScreen> {
       });
 
       _scrollToBottom();
+      _markIncomingMessagesRead(messages);
     } catch (e) {
       if (!mounted) return;
 
@@ -133,9 +136,22 @@ class _ChatScreenState extends State<ChatScreen> {
       _scrollToBottom();
 
       if (message.senderId != _currentUserId) {
-        _chatService.markDelivered(message.id);
+        _markIncomingMessagesRead([message]);
       }
     });
+  }
+
+  void _markIncomingMessagesRead(Iterable<Message> messages) {
+    for (final message in messages) {
+      if (message.receiverId != _currentUserId || message.status == 'read') {
+        continue;
+      }
+      unawaited(
+        _chatService.markRead(message.id).catchError((error) {
+          debugPrint('Failed to mark chat message as read: $error');
+        }),
+      );
+    }
   }
 
   Future<void> _sendMessage() async {
