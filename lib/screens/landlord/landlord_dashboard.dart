@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -39,6 +41,7 @@ class _LandlordDashboardPageState extends State<LandlordDashboardPage> {
   bool _subscriptionRestricted = false;
   final JumaaSubscriptionAccessService _subscriptionAccess =
       const JumaaSubscriptionAccessService();
+  Timer? _subscriptionAccessTimer;
 
   List<Apartment> _supabaseUnits = [];
 
@@ -82,6 +85,16 @@ class _LandlordDashboardPageState extends State<LandlordDashboardPage> {
     _loadLandlordUnits();
     _loadPropertySuspensionStatus();
     _refreshSubscriptionAccess();
+    _subscriptionAccessTimer = Timer.periodic(
+      const Duration(seconds: 30),
+      (_) => _refreshSubscriptionAccess(),
+    );
+  }
+
+  @override
+  void dispose() {
+    _subscriptionAccessTimer?.cancel();
+    super.dispose();
   }
 
   Future<void> _loadLandlordUnits() async {
