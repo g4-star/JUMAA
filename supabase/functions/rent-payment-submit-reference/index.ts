@@ -14,6 +14,9 @@ Deno.serve(async (req) => {
     const userClient = createClient(url, anonKey, { global: { headers: { Authorization: authHeader } }, auth: { persistSession: false, autoRefreshToken: false } });
     const { data: { user }, error: authError } = await userClient.auth.getUser();
     if (authError || !user) return json({ error: "Invalid session." }, 401);
+    const { data: accessMode, error: accessError } = await userClient.rpc("get_jumaa_access_mode");
+    if (accessError) return json({ error: "Could not verify subscription access." }, 503);
+    if (accessMode === "restricted") return json({ error: "Rent payment submissions are unavailable while the property's JUMAA subscription is suspended." }, 403);
     const body = await req.json();
     const paymentId = String(body.payment_id ?? "").trim();
     const transactionReference = String(body.transaction_reference ?? "").trim().toUpperCase();
