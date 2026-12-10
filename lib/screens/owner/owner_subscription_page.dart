@@ -9,7 +9,7 @@ class OwnerSubscriptionPage extends StatefulWidget {
   State<OwnerSubscriptionPage> createState() => _OwnerSubscriptionPageState();
 }
 
-class _OwnerSubscriptionPageState extends State<OwnerSubscriptionPage> {
+class _OwnerSubscriptionPageState extends State<OwnerSubscriptionPage> with WidgetsBindingObserver {
   final SupabaseClient _supabase = Supabase.instance.client;
   final TextEditingController _amountController = TextEditingController();
   bool _loading = true;
@@ -23,11 +23,20 @@ class _OwnerSubscriptionPageState extends State<OwnerSubscriptionPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _load();
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && !_loading) {
+      _load();
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _amountController.dispose();
     super.dispose();
   }
