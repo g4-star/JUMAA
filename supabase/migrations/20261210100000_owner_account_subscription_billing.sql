@@ -256,7 +256,7 @@ begin
         v_legacy_due, v_legacy_due,
         case when v_legacy_trial then now() else null end,
         case when v_legacy_trial then v_legacy_due else null end,
-        case when v_legacy_active then 'active' when v_legacy_trial then 'trial' else 'past_due' end,
+        case when v_legacy_active then 'active' when v_legacy_trial then 'trial' else 'active' end,
         v_legacy_credit, now(), now()
       );
     else
