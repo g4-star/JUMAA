@@ -250,7 +250,7 @@ begin
   where owner_id = p_owner_id;
 
   if v_old.next_monthly_fee is distinct from v_new_fee
-     and v_old.next_monthly_rental_value is distinct from v_total then
+     or v_old.next_monthly_rental_value is distinct from v_total then
     insert into public.notifications (
       user_id, title, message, type, is_read, sender_type, sender_name, action_route
     ) values (
@@ -355,22 +355,12 @@ begin
         updated_at = now()
     where a.status in ('trial','active','past_due')
       and a.next_payment_at + interval '24 hours' <= now()
-      and a.credit_balance < a.monthly_fee
+      and a.credit_balance < a.next_monthly_fee
       and (a.extension_until is null or a.extension_until <= now())
-    returning a.owner_id, a.monthly_fee, a.outstanding_balance
+    returning a.owner_id
   loop
-    insert into public.notifications (
-      user_id, title, message, type, is_read, sender_type, sender_name, action_route
-    ) values (
-      r.owner_id,
-      'Your JUMAA account has been temporarily restricted',
-      'Your subscription remains unpaid 24 hours after its due date. You can still access Subscriptions, Messages and Settings. Pay the outstanding balance to restore full access automatically.',
-      'subscription_suspended',
-      false,
-      'jumaa',
-      'JUMAA',
-      'subscription'
-    );
+    -- The durable reminder outbox sends the suspension notice once through
+    -- in-app, push and email, with a verified Paystack checkout link.
     v_count := v_count + 1;
   end loop;
   return v_count;
