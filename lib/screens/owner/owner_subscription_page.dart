@@ -49,11 +49,19 @@ class _OwnerSubscriptionPageState extends State<OwnerSubscriptionPage>
   double get _amountDue {
     if (_outstanding > 0) return _outstanding;
     if (!_isDueNow) return 0;
-    return (_currentFee - _credit).clamp(0, double.infinity).toDouble();
+
+    final status = _subscription?['status']?.toString().toLowerCase() ?? '';
+    final isAlreadyPastDue = status == 'past_due' || status == 'suspended';
+    final rawUpcomingFee = _subscription?['upcoming_monthly_fee'];
+    final feeDue = isAlreadyPastDue || rawUpcomingFee == null
+        ? _currentFee
+        : _number(rawUpcomingFee);
+    return (feeDue - _credit).clamp(0, double.infinity).toDouble();
   }
 
   double get _nextExpectedPayment {
-    final expectedFee = _upcomingFee > 0 ? _upcomingFee : _currentFee;
+    final rawUpcomingFee = _subscription?['upcoming_monthly_fee'];
+    final expectedFee = rawUpcomingFee == null ? _currentFee : _number(rawUpcomingFee);
     return (expectedFee - _credit).clamp(0, double.infinity).toDouble();
   }
 
