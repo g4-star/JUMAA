@@ -70,6 +70,7 @@ create table if not exists public.owner_subscription_ledger (
   balance_after numeric(12,2) not null default 0,
   period_start date,
   period_end date,
+  rental_value_snapshot numeric(12,2),
   description text not null,
   created_at timestamptz not null default now()
 );
@@ -705,13 +706,14 @@ begin
           updated_at = now()
       where id = r.id;
 
-      if v_credit > 0 then
+      if v_credit > 0 and v_fee > 0 then
         insert into public.owner_subscription_ledger (
           owner_subscription_id, owner_id, entry_type, amount, balance_after,
-          period_start, period_end, description
+          period_start, period_end, rental_value_snapshot, description
         ) values (
           r.id, r.owner_id, 'credit_applied', -least(v_credit, v_fee), greatest(v_credit - v_fee, 0),
           r.next_payment_at::date, public.jumaa_add_months(r.next_payment_at::date, 1),
+          r.upcoming_monthly_rent,
           'Advance subscription credit applied to the renewal.'
         );
       end if;
@@ -719,10 +721,11 @@ begin
       if v_fee > 0 then
         insert into public.owner_subscription_ledger (
           owner_subscription_id, owner_id, entry_type, amount, balance_after,
-          period_start, period_end, description
+          period_start, period_end, rental_value_snapshot, description
         ) values (
           r.id, r.owner_id, 'monthly_charge', v_fee, v_due,
           r.next_payment_at::date, public.jumaa_add_months(r.next_payment_at::date, 1),
+          r.upcoming_monthly_rent,
           'Monthly JUMAA owner-account subscription charge.'
         );
       end if;
@@ -848,10 +851,11 @@ begin
 
   if v_applied > 0 then
     insert into public.owner_subscription_ledger (
-      owner_subscription_id, owner_id, payment_id, entry_type, amount, balance_after, description
+      owner_subscription_id, owner_id, payment_id, entry_type, amount, balance_after,
+      rental_value_snapshot, description
     ) values (
       v_sub.id, v_sub.owner_id, v_payment.id, 'credit_applied',
-      -v_applied, v_outstanding,
+      -v_applied, v_outstanding, v_sub.current_monthly_rent,
       'Payment allocated to the outstanding monthly subscription charge.'
     );
   end if;
