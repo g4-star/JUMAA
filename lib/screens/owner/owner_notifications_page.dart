@@ -1,8 +1,10 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../main.dart' show OpenNestStore;
+import 'owner_subscription_page.dart';
 
 class OwnerNotificationsPage extends StatefulWidget {
   const OwnerNotificationsPage({super.key});
@@ -38,7 +40,7 @@ class _OwnerNotificationsPageState extends State<OwnerNotificationsPage> {
 
       final propertyResponse = await OpenNestStore.supabase
           .from('notifications')
-          .select('id,user_id,title,message,type,is_read,created_at,property_id,sender_type,sender_name')
+          .select('id,user_id,title,message,type,is_read,created_at,property_id,sender_type,sender_name,action_route')
           .eq('user_id', user.id)
           .order('created_at', ascending: false);
 
@@ -422,6 +424,39 @@ class OwnerNotificationDetailsPage extends StatelessWidget {
               ),
             ),
           ),
+
+          if ((notification['action_url']?.toString().isNotEmpty ?? false) ||
+              notification['action_route']?.toString() == 'subscription') ...[
+            const SizedBox(height: 16),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: () async {
+                  final actionUrl = notification['action_url']?.toString();
+                  if (actionUrl != null && actionUrl.isNotEmpty) {
+                    final uri = Uri.tryParse(actionUrl);
+                    if (uri == null || uri.scheme != 'https') {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('This payment link is invalid. Open JUMAA Subscriptions instead.')),
+                      );
+                      return;
+                    }
+                    await launchUrl(uri, mode: LaunchMode.externalApplication);
+                    return;
+                  }
+                  Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const OwnerSubscriptionPage()),
+                  );
+                },
+                icon: const Icon(Icons.payment_rounded),
+                label: Text(
+                  notification['action_url']?.toString().isNotEmpty == true
+                      ? 'Pay Now'
+                      : 'Open Subscription',
+                ),
+              ),
+            ),
+          ],
 
           if (subject != null && subject.isNotEmpty) ...[
             const SizedBox(height: 18),
