@@ -1,82 +1,112 @@
-# JUMAA property subscription billing rollout
+# JUMAA owner-level subscription billing rollout
 
-This change is prepared on `feature/property-based-subscription-billing`. It is not deployed to the live Supabase project by this pull request.
+This implementation is prepared on `feature/owner-level-subscription-access`. It is **not deployed** to the live Supabase project by this branch.
 
-## Billing behaviour
+## Approved billing model
 
-- A subscription belongs to one property, not the owner's entire account.
-- A newly registered property owned by an `owner` or `jumaa_owner` starts its own 30-day trial.
-- Adding another property creates a separate trial and billing calendar.
-- Unit counts are recalculated from `public.units`; the existing `get_jumaa_monthly_rate` tier schedule remains the source of the monthly price.
-- The authenticated caller, owner profile role, and `properties.owner_id` are checked before a Paystack checkout is initialized.
-- Verified property credit is deducted from the amount due before checkout. Historical balances created by the old webhook are quarantined as unverified legacy credit until a JUMAA administrator reviews and approves an amount with a reason.
-- Verified payments are settled by one database transaction. The current property fee is consumed first; any overpayment remains as credit on that property's subscription.
-- Partial payments remain as property credit and do not extend the paid-through date until a full billing month is funded.
-- Landlords and tenants are not permitted to initialize owner subscription payments.
-- Repeated Paystack webhooks cannot extend a subscription more than once.
-- Successful payment receipts can be shared/saved as PDF from the owner's subscription screen.
+- One property-owner account has one subscription covering all properties owned by that account.
+- The system sums the monthly rent of every rentable unit across all of the owner's properties. Vacant units count; tenant occupancy and actual rent collection do not affect the subscription calculation.
+- The owner is charged KSh 200 for every started KSh 20,000 of combined monthly rental value:
+  `200 * ceil(total_monthly_rental_value / 20000)`.
+- Examples: KSh 50,000 rental value = KSh 600; KSh 100,000 = KSh 1,000; KSh 200,000 = KSh 2,000; KSh 300,000 = KSh 3,000. A zero-value portfolio has no fee.
+- Each unit stores its own positive `monthly_rent`. Registration forms ask for a default per-unit rent and apply it to the initial units; owners can edit units individually later.
+- An owner-level account has one monthly billing date. Rent/property changes recalculate the upcoming price, not the already-paid period. The new price applies at the next renewal.
+- Existing account credit is applied automatically when a renewal becomes due. Partial credit reduces the amount payable; verified overpayments remain as owner-level credit and fund future months automatically.
+- A payment can cover multiple months. The ledger records the payment, the fee allocation, the credit left and the next due date. Webhook settlement is idempotent.
 
-## Administrator rescheduling
+## Rent-data completeness
 
-The JUMAA platform administrator can select one of two modes per property:
+A live schema audit found **199 existing units with no positive monthly rent recorded**. The migration does not assume or invent rent amounts.
 
-- `temporary_grace`: set a temporary deadline while preserving the normal `next_payment_at` and billing anchor.
-- `shift_cycle`: move `next_payment_at` and the billing anchor to the new date.
+- Existing owners see a rent-setup warning and a page to enter the monthly rent for each unit.
+- Until every unit has a positive rent, JUMAA preserves the last complete subscription price and does not calculate a new price from incomplete data.
+- Existing owners with a legacy subscription keep their latest existing trial/paid-through date. When rent setup is completed, an already-expired due date restarts the 24-hour payment grace window.
+- New owners who have not previously completed rent setup begin their 30-day trial when all their unit rents are first recorded.
+- New property registration and unit creation require a positive monthly rent, preventing new incomplete rent records through the updated app.
+- The bulk rent update RPC verifies that every submitted unit belongs to the signed-in owner and updates all submitted units in one database transaction.
 
-Every action records the original due date, new due date, administrator, reason and timestamp in `subscription_reschedules`. The owner receives an in-app notification and the app dispatches push/email delivery.
+## Billing and payment allocation
 
-## Files changed
+- Subscription billing is monthly.
+- Owners may pay the amount due or a larger amount.
+- Example: KSh 2,000 due, KSh 3,000 paid: KSh 2,000 funds the month and KSh 1,000 remains as credit.
+- Next month: KSh 2,000 fee less KSh 1,000 credit = KSh 1,000 payable.
+- If the owner pays KSh 1,500, the month is funded and KSh 500 remains as credit. The following KSh 2,000 renewal then requires KSh 1,500.
+- Partial payments do not extend a billing month. They remain in the account balance until a full month is funded.
+- Only a verified successful Paystack webhook can settle a payment. Failed, pending or reversed transactions do not restore access or create credit.
+- The new owner-level ledger is separate from the old property-level payment history. Legacy subscription rows and receipts remain preserved for audit.
 
-- `supabase/migrations/20261123150000_property_subscription_billing.sql`
-- `supabase/functions/initialize-subscription-payment/index.ts`
-- `supabase/functions/paystack-webhook/index.ts`
-- `supabase/functions/create-subscription-payment/index.ts` (legacy unauthenticated path disabled)
-- `supabase/functions/send-jumaa-notification/index.ts`
-- `supabase/functions/subscription-reminders/index.ts`
-- `lib/main.dart`
-- `lib/screens/jumaa_owner/jumaa_owner_dashboard.dart`
-- `lib/screens/jumaa_owner/jumaa_owner_subscriptions_page.dart`
-- `pubspec.yaml`
+## Legacy subscriptions and historical credit
 
-## Deployment checklist (run only after review)
+- The migration stops the old property-scoped trigger from creating additional subscriptions for every new property.
+- Existing property-scoped subscriptions and payments are preserved as historical records. The owner-level account carries forward the latest legacy paid-through/trial-through date across the owner's existing property subscriptions.
+- Historical legacy credit is not automatically treated as verified owner credit. It remains pending review because the previous property payment flow could record a payment as both a paid period and credit.
+- The JUMAA administrator can review the combined pending legacy credit for an owner, approve an amount (including zero), enter an audit reason, and transfer only the approved amount into the owner wallet. The review is recorded in an adjustment table and ledger.
+- Do not delete or rewrite legacy payment rows during this cutover.
 
-1. Confirm the target Supabase project and inspect its migration history.
-2. Review the migration against the live schema, especially existing `subscriptions`, `subscription_payments`, `profiles`, `properties`, `units`, and `owner_notifications` columns.
-3. Apply the migration to a non-production/staging database first.
-4. Confirm required Edge Function secrets exist:
+## Suspension, messaging and temporary access
+
+- A subscription is due at its scheduled monthly renewal date.
+- The owner receives a 24-hour payment grace period after the due time. If the amount remains unpaid after that period, the database access-mode function and scheduled maintenance worker restrict the account.
+- A restricted property owner can access **Subscriptions, Messages and Settings**.
+- Landlords and tenants connected to that owner can access **Messages and Settings** while the owner's subscription is restricted.
+- The restriction does not delete tenant, rent, payment, receipt, conversation or audit history.
+- A verified payment that funds the outstanding month automatically restores the owner, landlord and tenant access. The app refreshes the server access mode every 30 seconds while the dashboard is open.
+- The owner continues to use the existing **Contact JUMAA Owner** page in Settings to send an Account Suspension Request and explain the payment difficulty.
+- The JUMAA platform owner can grant temporary access from the request details screen or the owner subscription administration screen. The administrator enters 1–365 days and a reason. The approval, administrator, start and expiry are recorded.
+- Temporary access does not erase debt or count as payment. If the expiry is reached without a verified payment, the account is restricted again. A verified payment before expiry clears the extension and restores normal billing access.
+
+## Notifications and Pay Now
+
+- A pricing/rental-value change creates one owner notification when the upcoming billing information changes. The current paid period is not repriced.
+- Reminder milestones: 7 days before renewal, 3 days before, 1 day before, on the due date, 24 hours overdue/suspension, and 24 hours before a temporary extension expires.
+- Reminder delivery uses the owner notification centre, phone push and email.
+- Reminder email and push include a secure Paystack checkout link for the amount currently due. The in-app reminder opens the same payment link. The owner can also open Subscriptions and choose a different amount to prepay.
+- A unique reminder event key prevents duplicate in-app reminder records. Obsolete reminders are cancelled when payment advances the billing period or an extension changes.
+- A reminder is not considered delivered until the in-app, push and email steps have completed; failed deliveries remain retryable.
+
+## Important implementation and deployment order
+
+1. Review the migration history and confirm `20261123150000_property_subscription_billing.sql` is applied before `20261210120000_owner_level_subscription_billing_and_access.sql`. The new migration relies on the legacy-credit audit columns introduced by the earlier migration.
+2. Apply both migrations to a staging project first. The new migration creates owner-level tables, policies, triggers, access RPCs, credit-review RPCs and the minute-level maintenance job when `pg_cron` is available.
+3. Deploy these Edge Functions after the migrations:
+   - `initialize-owner-subscription-payment`
+   - updated `paystack-webhook`
+   - updated `subscription-reminders`
+   - existing `send-jumaa-notification` (retain the configured notification webhook)
+4. Confirm Edge Function secrets are present:
    - `PAYSTACK_SECRET_KEY`
-   - `SUPABASE_ANON_KEY` (used to validate the caller's access token)
+   - `SUBSCRIPTION_REMINDER_CRON_SECRET`
    - `BREVO_API_KEY` and `EMAIL_FROM`
    - `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY`
-   - `SUBSCRIPTION_REMINDER_CRON_SECRET`
-5. Deploy `initialize-subscription-payment`, `paystack-webhook`, `send-jumaa-notification`, and `subscription-reminders`.
-6. Schedule `subscription-reminders` once per day (recommended 06:00 Africa/Nairobi) using Supabase Cron or an external scheduler. The request must include:
-   - `Authorization: Bearer <service-role JWT>`
-   - `x-subscription-cron-secret: <SUBSCRIPTION_REMINDER_CRON_SECRET>`
-   - JSON body `{}`
-7. Configure Paystack to deliver `charge.success` webhooks to the deployed `paystack-webhook` function.
-8. Run the staging test matrix below before enabling production collection.
+   - standard Supabase URL, anon key and service-role key
+5. Schedule the updated `subscription-reminders` Edge Function every 5 minutes. One secure `pg_cron`/Vault approach is:
+   - Store the project URL, service-role key and the same random reminder secret in Supabase Vault. Do not put any of these secret values in Git.
+   - Set the Edge Function secret `SUBSCRIPTION_REMINDER_CRON_SECRET` to that same random reminder secret.
+   - Schedule a `net.http_post` call to `<project-url>/functions/v1/subscription-reminders` every 5 minutes with `Authorization: Bearer <service-role-key>`, `x-subscription-cron-secret: <same-secret>`, and body `{}`.
+   - Confirm the job runs and that successful/failed reminder events update their delivery timestamps.
+6. Configure Paystack's `charge.success` webhook to call the deployed `paystack-webhook` Edge Function.
+7. Build and distribute the updated app only after the migration and functions are ready. Older app versions still use the legacy property subscription screens; avoid collecting new subscriptions through those screens after cutover.
+8. Do not run production billing or suspension tests using real owners. Use staging test accounts and test payment references.
 
-## Required staging tests
+## Required staging test matrix
 
-- Register two properties for the same owner on different dates; verify each has its own 30-day trial and billing calendar.
-- Verify a landlord and a tenant cannot initialize subscription checkout.
-- Verify an owner cannot pay for a property owned by another account.
-- Verify unverified historical credit is not silently applied; approve it through the administrator review action with an audit reason.
-- Verify KSh 2,500 against a KSh 2,400 monthly fee produces KSh 2,400 applied and KSh 100 verified credit.
-- Verify KSh 2,300 payment with KSh 100 existing credit settles exactly one KSh 2,400 month.
-- Verify a partial payment is retained as credit and leaves the correct outstanding balance.
-- Replay the same Paystack webhook; verify no second extension or duplicate payment notification occurs.
-- Test both reschedule modes and verify future dates differ as expected.
-- Verify 7-, 3-, 1- and 0-day reminders reach in-app, push and email channels; verify retry does not create duplicate in-app notifications.
-- Download a PDF receipt and confirm it only appears for verified successful payments.
-- Verify each owner's property credit, due date and receipt history remain isolated from their other properties.
+- One owner registers Greenview (10 × KSh 10,000) and Betterly (5 × KSh 20,000): combined rental value KSh 200,000 and one KSh 2,000 subscription.
+- Add a third property: combined rental value and upcoming fee update once; current paid period remains unchanged; owner receives one notification.
+- Add/remove units and edit rents; verify one owner-level total across all properties.
+- Confirm vacant units count and tenant deletion does not reduce rental value.
+- Confirm missing rent units are shown, do not lower the last complete price, and must be completed before a new price is calculated.
+- Confirm rent setup starts a 30-day trial for a new owner, while existing owners keep legacy paid/trial dates.
+- Test pricing boundaries: KSh 20,000 → KSh 200; KSh 20,001 → KSh 400; KSh 40,000 → KSh 400; KSh 40,001 → KSh 600.
+- Test KSh 2,000 due and KSh 3,000 paid: KSh 1,000 credit. Next month, KSh 1,000 credit plus KSh 1,500 payment funds one KSh 2,000 month and leaves KSh 500 credit.
+- Test partial payment, multiple prepaid months, credit-only renewal, failed payment, reversed payment and replayed webhook.
+- Verify reminder delivery at 7, 3, 1 and 0 days, after 24 hours overdue, and before extension expiry. Verify each channel and duplicate retry behaviour.
+- Verify Pay Now opens Paystack from email, push and in-app notification.
+- Verify suspension occurs only after the due time plus 24 hours; owner retains Subscriptions/Messages/Settings; landlord and tenant retain Messages/Settings.
+- Verify an administrator can grant temporary access, the expiry re-suspends an unpaid account, and successful payment restores access automatically.
+- Verify historical legacy credits remain pending until reviewed and only the approved amount enters the owner wallet.
+- Verify legacy rent/payment/receipt/conversation/audit records remain unchanged.
 
-## Important limitations before production
+## Deployment status
 
-- The daily reminder function is included, but its scheduler and secrets must be configured in the target Supabase project.
-- The migration backfills a 30-day rollout trial only for eligible existing properties that have no subscription and no subscription payment history. Existing subscription rows and payment history are not reset.
-- Historical credit balances are copied to a separate pending-review balance because the previous webhook double-counted the payment as both paid months and credit. Administrators must review these balances before they can offset new payments.
-- Existing duplicate subscription rows, if any, must be identified before applying the migration. The payment initializer fails closed if a property has more than one subscription.
-- PDF receipts are generated client-side from the verified payment row; this does not yet create a server-hosted immutable PDF artifact.
-- No live database, Paystack, or Edge Function deployment is performed by this PR.
+No production migration, Edge Function deployment, Paystack configuration or scheduled reminder delivery has been performed by this branch. The live project currently has 199 units without positive monthly rent recorded, so rent setup and staging validation are mandatory before enabling owner-level billing.
