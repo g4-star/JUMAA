@@ -435,7 +435,9 @@ class OwnerNotificationDetailsPage extends StatelessWidget {
                   final actionUrl = notification['action_url']?.toString();
                   if (actionUrl != null && actionUrl.isNotEmpty) {
                     final uri = Uri.tryParse(actionUrl);
-                    if (uri == null || uri.scheme != 'https') {
+                    if (uri == null ||
+                        uri.scheme != 'https' ||
+                        uri.host != 'checkout.paystack.com') {
                       ScaffoldMessenger.of(context).showSnackBar(
                         const SnackBar(content: Text('This payment link is invalid. Open JUMAA Subscriptions instead.')),
                       );
