@@ -40,6 +40,8 @@ A live schema audit found **199 existing units with no positive monthly rent rec
 
 - The migration stops the old property-scoped trigger from creating additional subscriptions for every new property.
 - Existing property-scoped subscriptions and payments are preserved as historical records. The owner-level account carries forward the latest legacy paid-through/trial-through date across the owner's existing property subscriptions.
+- Previously administrator-approved legacy credit is transferred once into the owner wallet and zeroed in the old property rows to prevent double spending. Unreviewed legacy credit remains quarantined for the new owner-level administrator review.
+- If an already-created legacy Paystack checkout completes after cutover, the webhook transfers that verified payment into the owner-level wallet and marks the old payment row as settled; it does not extend a second property-scoped subscription.
 - Historical legacy credit is not automatically treated as verified owner credit. It remains pending review because the previous property payment flow could record a payment as both a paid period and credit.
 - The JUMAA administrator can review the combined pending legacy credit for an owner, approve an amount (including zero), enter an audit reason, and transfer only the approved amount into the owner wallet. The review is recorded in an adjustment table and ledger.
 - Do not delete or rewrite legacy payment rows during this cutover.
