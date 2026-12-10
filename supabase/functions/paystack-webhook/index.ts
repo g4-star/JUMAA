@@ -72,6 +72,51 @@ Deno.serve(async (req: Request) => {
       throw new Error("Subscription payment currency must be KES.");
     }
 
+    // Owner-level subscriptions use a separate ledger from the legacy
+    // property-scoped subscription tables. Check this first, then retain the
+    // existing property payment path for older clients during rollout.
+    const ownerPaymentResponse = await supabaseFetch(
+      `owner_subscription_payments?reference=eq.${encodeURIComponent(reference)}&select=id,amount,status,owner_id,settled_at`,
+    );
+    if (!ownerPaymentResponse.ok) {
+      throw new Error("Could not look up the owner subscription payment.");
+    }
+    const ownerPayments = await ownerPaymentResponse.json();
+    if (Array.isArray(ownerPayments) && ownerPayments.length === 1) {
+      const ownerPayment = ownerPayments[0];
+      if (Math.round(Number(ownerPayment.amount) * 100) !== Number(verified.amount)) {
+        throw new Error("Verified Paystack amount does not match the owner subscription payment.");
+      }
+
+      const markSuccessful = await supabaseFetch(
+        `owner_subscription_payments?id=eq.${encodeURIComponent(ownerPayment.id)}&status=eq.pending`,
+        {
+          method: "PATCH",
+          headers: { Prefer: "return=minimal" },
+          body: JSON.stringify({ status: "successful", paid_at: verified.paid_at ?? new Date().toISOString() }),
+        },
+      );
+      if (!markSuccessful.ok) {
+        throw new Error("Could not mark the verified owner subscription payment as successful.");
+      }
+
+      const settlementResponse = await supabaseFetch("rpc/settle_jumaa_owner_subscription_payment", {
+        method: "POST",
+        body: JSON.stringify({ p_payment_id: ownerPayment.id }),
+      });
+      if (!settlementResponse.ok) {
+        throw new Error(`Owner subscription settlement failed: ${await settlementResponse.text()}`);
+      }
+      const settlement = await settlementResponse.json();
+      return jsonResponse({
+        success: true,
+        received: true,
+        processed: !settlement?.already_processed,
+        reference,
+        ...settlement,
+      });
+    }
+
     const paymentResponse = await supabaseFetch(
       `subscription_payments?reference=eq.${encodeURIComponent(reference)}&select=id,amount,status,owner_id,property_id,subscription_id`,
     );
