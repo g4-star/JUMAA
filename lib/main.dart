@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'screens/owner/contact_jumaa_owner_page.dart';
+import 'screens/owner/owner_subscription_page.dart';
 
 import 'package:firebase_core/firebase_core.dart';
 
@@ -38,6 +39,7 @@ import 'screens/jumaa_owner/owner_rent_collection_page.dart';
 import 'services/booking_service.dart';
 import 'services/notification_service.dart';
 import 'services/account_theme_preferences.dart';
+import 'services/jumaa_subscription_access_service.dart';
 import 'utils/tenant_account_status.dart';
 import 'services/jumaa_permission_service.dart';
 import 'screens/jumaa_permissions_page.dart';
@@ -912,7 +914,10 @@ class _DashboardPageState extends State<DashboardPage> {
   bool _loadingDashboardData = false;
   bool _checkingAccountStatus = true;
   bool _isSuspended = false;
+  bool _subscriptionRestricted = false;
   String _suspensionReason = '';
+  final JumaaSubscriptionAccessService _subscriptionAccess =
+      const JumaaSubscriptionAccessService();
   final GlobalKey<_TenantsPageState> _tenantsPageKey =
       GlobalKey<_TenantsPageState>();
 
@@ -954,8 +959,18 @@ class _DashboardPageState extends State<DashboardPage> {
           profile?['account_status']?.toString().toLowerCase().trim() ??
           'active';
 
+      final subscriptionRestricted = role == 'owner'
+          ? await _subscriptionAccess.isRestricted(
+              client: OpenNestStore.supabase,
+            )
+          : false;
+
+      if (!mounted) return;
+
       setState(() {
         _isSuspended = role == 'owner' && status == 'suspended';
+        _subscriptionRestricted = subscriptionRestricted;
+        currentIndex = subscriptionRestricted ? 0 : currentIndex;
         _suspensionReason =
             profile?['suspension_reason']?.toString().trim() ?? '';
         _checkingAccountStatus = false;
@@ -1010,41 +1025,123 @@ class _DashboardPageState extends State<DashboardPage> {
     }
   }
 
-  List<Widget> get pages => [
-    AdminDashboardPage(
-      apartments: OpenNestStore.ownerApartments,
-      properties: OpenNestStore.ownerProperties,
-      landlords: OpenNestStore.landlords,
-      onOpenApartments: () => _selectPage(1),
-      onOpenLandlords: () => _selectPage(2),
-      onOpenTenants: () => _selectPage(3),
-      onOpenMessages: () => _selectPage(4),
-      onOpenPayments: () => _selectPage(5),
-      onOpenSubscriptions: () => _selectPage(6),
-      onOpenSettings: () => _selectPage(7),
-    ),
-    const OwnerApartmentManagementPage(),
-    const LandlordsPage(),
-    TenantsPage(key: _tenantsPageKey),
-    const ChatListScreen(),
-    const OwnerPaymentsPage(),
-    const _SubscriptionsPlaceholderPage(),
-    SettingsPage(
-      isDarkMode: widget.isDarkMode,
-      onDarkModeChanged: widget.onDarkModeChanged,
-      showLogout: true,
-    ),
-  ];
+  Widget _ownerSubscriptionPage() => const OwnerSubscriptionPage();
 
-  void _selectPage(int index) {
+  Widget _ownerSettingsPage() => SettingsPage(
+    isDarkMode: widget.isDarkMode,
+    onDarkModeChanged: widget.onDarkModeChanged,
+    showLogout: true,
+  );
+
+  List<Widget> get pages {
+    if (_subscriptionRestricted) {
+      return [
+        _ownerSubscriptionPage(),
+        const ChatListScreen(),
+        _ownerSettingsPage(),
+      ];
+    }
+
+    return [
+      AdminDashboardPage(
+        apartments: OpenNestStore.ownerApartments,
+        properties: OpenNestStore.ownerProperties,
+        landlords: OpenNestStore.landlords,
+        onOpenApartments: () => _selectPage(1),
+        onOpenLandlords: () => _selectPage(2),
+        onOpenTenants: () => _selectPage(3),
+        onOpenMessages: () => _selectPage(4),
+        onOpenPayments: () => _selectPage(5),
+        onOpenSubscriptions: () => _selectPage(6),
+        onOpenSettings: () => _selectPage(7),
+      ),
+      const OwnerApartmentManagementPage(),
+      const LandlordsPage(),
+      TenantsPage(key: _tenantsPageKey),
+      const ChatListScreen(),
+      const OwnerPaymentsPage(),
+      _ownerSubscriptionPage(),
+      _ownerSettingsPage(),
+    ];
+  }
+
+  List<NavigationDestination> get _navigationDestinations {
+    if (_subscriptionRestricted) {
+      return const [
+        NavigationDestination(
+          icon: Icon(Icons.workspace_premium_outlined, size: 20),
+          selectedIcon: Icon(Icons.workspace_premium, size: 20),
+          label: 'Subscription',
+        ),
+        NavigationDestination(
+          icon: Icon(Icons.chat_bubble_outline, size: 20),
+          selectedIcon: Icon(Icons.chat_bubble, size: 20),
+          label: 'Messages',
+        ),
+        NavigationDestination(
+          icon: Icon(Icons.settings_outlined, size: 20),
+          selectedIcon: Icon(Icons.settings, size: 20),
+          label: 'Settings',
+        ),
+      ];
+    }
+
+    return const [
+      NavigationDestination(icon: Icon(Icons.dashboard_outlined, size: 20), selectedIcon: Icon(Icons.dashboard, size: 20), label: 'Dashboard'),
+      NavigationDestination(icon: Icon(Icons.apartment_outlined, size: 20), selectedIcon: Icon(Icons.apartment, size: 20), label: 'Apartments'),
+      NavigationDestination(icon: Icon(Icons.badge_outlined, size: 20), selectedIcon: Icon(Icons.badge, size: 20), label: 'Landlords'),
+      NavigationDestination(icon: Icon(Icons.people_outline, size: 20), selectedIcon: Icon(Icons.people, size: 20), label: 'Tenants'),
+      NavigationDestination(icon: Icon(Icons.chat_bubble_outline, size: 20), selectedIcon: Icon(Icons.chat_bubble, size: 20), label: 'Messages'),
+      NavigationDestination(icon: Icon(Icons.payments_outlined, size: 20), selectedIcon: Icon(Icons.payments, size: 20), label: 'Payments'),
+      NavigationDestination(icon: Icon(Icons.workspace_premium_outlined, size: 20), selectedIcon: Icon(Icons.workspace_premium, size: 20), label: 'Subscriptions'),
+      NavigationDestination(icon: Icon(Icons.settings_outlined, size: 20), selectedIcon: Icon(Icons.settings, size: 20), label: 'Settings'),
+    ];
+  }
+
+  Future<void> _selectPage(int index) async {
+    if (!mounted) return;
+    final wasRestricted = _subscriptionRestricted;
+    final restricted = await _subscriptionAccess.isRestricted(
+      client: OpenNestStore.supabase,
+    );
     if (!mounted) return;
 
+    if (restricted) {
+      final nextIndex = wasRestricted
+          ? index.clamp(0, 2)
+          : index == 4
+              ? 1
+              : index == 7
+                  ? 2
+                  : 0;
+      setState(() {
+        _subscriptionRestricted = true;
+        currentIndex = nextIndex;
+      });
+      if (!wasRestricted && index != 4 && index != 7 && index != 0) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Your subscription is overdue. You can access Subscriptions, Messages and Settings until payment is completed.'),
+          ),
+        );
+      }
+      return;
+    }
+
+    final nextIndex = wasRestricted
+        ? index == 1
+            ? 4
+            : index == 2
+                ? 7
+                : 6
+        : index;
     setState(() {
-      currentIndex = index;
+      _subscriptionRestricted = false;
+      currentIndex = nextIndex.clamp(0, 7);
     });
 
     // Refresh occupants when the owner returns to the Tenants tab.
-    if (index == 3) {
+    if (currentIndex == 3) {
       final tenantsState = _tenantsPageKey.currentState;
       if (tenantsState != null) {
         unawaited(tenantsState._loadTenants());
@@ -1121,48 +1218,7 @@ class _DashboardPageState extends State<DashboardPage> {
           labelBehavior: NavigationDestinationLabelBehavior.onlyShowSelected,
           selectedIndex: currentIndex,
           onDestinationSelected: _selectPage,
-          destinations: const [
-            NavigationDestination(
-              icon: Icon(Icons.dashboard_outlined, size: 20),
-              selectedIcon: Icon(Icons.dashboard, size: 20),
-              label: 'Dashboard',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.apartment_outlined, size: 20),
-              selectedIcon: Icon(Icons.apartment, size: 20),
-              label: 'Apartments',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.badge_outlined, size: 20),
-              selectedIcon: Icon(Icons.badge, size: 20),
-              label: 'Landlords',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.people_outline, size: 20),
-              selectedIcon: Icon(Icons.people, size: 20),
-              label: 'Tenants',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.chat_bubble_outline, size: 20),
-              selectedIcon: Icon(Icons.chat_bubble, size: 20),
-              label: 'Messages',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.payments_outlined, size: 20),
-              selectedIcon: Icon(Icons.payments, size: 20),
-              label: 'Payments',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.workspace_premium_outlined, size: 20),
-              selectedIcon: Icon(Icons.workspace_premium, size: 20),
-              label: 'Subscriptions',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.settings_outlined, size: 20),
-              selectedIcon: Icon(Icons.settings, size: 20),
-              label: 'Settings',
-            ),
-          ],
+          destinations: _navigationDestinations,
         ),
       ),
       ),
