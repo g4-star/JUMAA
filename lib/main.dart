@@ -9444,6 +9444,30 @@ class TenantDashboardPage extends StatefulWidget {
 
 class _TenantDashboardPageState extends State<TenantDashboardPage> {
   int currentIndex = 0;
+  bool _subscriptionRestricted = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSubscriptionAccess();
+  }
+
+  Future<void> _loadSubscriptionAccess() async {
+    try {
+      final access = await OpenNestStore.supabase.rpc('get_jumaa_account_access_state');
+      final restricted = access is Map && access['is_restricted'] == true;
+      if (!mounted) return;
+      setState(() {
+        _subscriptionRestricted = restricted;
+        if (restricted && !const [1, 5].contains(currentIndex)) {
+          currentIndex = 1;
+        }
+      });
+    } catch (error) {
+      // Keep normal access if the access-state endpoint is temporarily unavailable.
+      debugPrint('TENANT SUBSCRIPTION ACCESS CHECK ERROR: $error');
+    }
+  }
 
   Map<String, dynamic> get tenant {
     return widget.tenantProfile;
@@ -9508,6 +9532,23 @@ class _TenantDashboardPageState extends State<TenantDashboardPage> {
 
   Future<void> _selectPage(int index) async {
     if (!mounted) return;
+
+    await _loadSubscriptionAccess();
+    if (!mounted) return;
+
+    if (_subscriptionRestricted) {
+      if (!const [1, 5].contains(index)) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('The property owner subscription is suspended. You can still use Messages and Settings.'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+        return;
+      }
+      setState(() => currentIndex = index);
+      return;
+    }
 
     // Dashboard is always available.
     if (index == 0) {
@@ -10149,7 +10190,15 @@ class _TenantDashboardPageState extends State<TenantDashboardPage> {
       canPop: false,
       onPopInvokedWithResult: (didPop, result) {
         if (didPop) return;
-        if (currentIndex != 0) {
+        if (_subscriptionRestricted) {
+          if (currentIndex != 1) {
+            setState(() => currentIndex = 1);
+          } else {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('Your account is in subscription-restricted mode.')),
+            );
+          }
+        } else if (currentIndex != 0) {
           setState(() => currentIndex = 0);
         } else {
           ScaffoldMessenger.of(context)
@@ -10170,40 +10219,57 @@ class _TenantDashboardPageState extends State<TenantDashboardPage> {
           iconTheme: WidgetStatePropertyAll(IconThemeData(size: 21)),
         ),
         child: NavigationBar(
-          selectedIndex: currentIndex,
-          onDestinationSelected: _selectPage,
-          destinations: const [
-            NavigationDestination(
-              icon: Icon(Icons.dashboard_outlined),
-              selectedIcon: Icon(Icons.dashboard),
-              label: 'Dashboard',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.chat_bubble_outline),
-              selectedIcon: Icon(Icons.chat_bubble),
-              label: 'Messages',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.campaign_outlined),
-              selectedIcon: Icon(Icons.campaign),
-              label: 'Announcements',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.notifications_none),
-              selectedIcon: Icon(Icons.notifications),
-              label: 'Notifications',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.payments_outlined),
-              selectedIcon: Icon(Icons.payments),
-              label: 'Payments',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.settings_outlined),
-              selectedIcon: Icon(Icons.settings),
-              label: 'Settings',
-            ),
-          ],
+          selectedIndex: _subscriptionRestricted
+              ? (currentIndex == 1 ? 0 : 1)
+              : currentIndex,
+          onDestinationSelected: (visibleIndex) => _selectPage(
+            _subscriptionRestricted ? const [1, 5][visibleIndex] : visibleIndex,
+          ),
+          destinations: _subscriptionRestricted
+              ? const [
+                  NavigationDestination(
+                    icon: Icon(Icons.chat_bubble_outline),
+                    selectedIcon: Icon(Icons.chat_bubble),
+                    label: 'Messages',
+                  ),
+                  NavigationDestination(
+                    icon: Icon(Icons.settings_outlined),
+                    selectedIcon: Icon(Icons.settings),
+                    label: 'Settings',
+                  ),
+                ]
+              : const [
+                  NavigationDestination(
+                    icon: Icon(Icons.dashboard_outlined),
+                    selectedIcon: Icon(Icons.dashboard),
+                    label: 'Dashboard',
+                  ),
+                  NavigationDestination(
+                    icon: Icon(Icons.chat_bubble_outline),
+                    selectedIcon: Icon(Icons.chat_bubble),
+                    label: 'Messages',
+                  ),
+                  NavigationDestination(
+                    icon: Icon(Icons.campaign_outlined),
+                    selectedIcon: Icon(Icons.campaign),
+                    label: 'Announcements',
+                  ),
+                  NavigationDestination(
+                    icon: Icon(Icons.notifications_none),
+                    selectedIcon: Icon(Icons.notifications),
+                    label: 'Notifications',
+                  ),
+                  NavigationDestination(
+                    icon: Icon(Icons.payments_outlined),
+                    selectedIcon: Icon(Icons.payments),
+                    label: 'Payments',
+                  ),
+                  NavigationDestination(
+                    icon: Icon(Icons.settings_outlined),
+                    selectedIcon: Icon(Icons.settings),
+                    label: 'Settings',
+                  ),
+                ],
         ),
       ),
       ),
