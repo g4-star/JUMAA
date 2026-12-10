@@ -603,17 +603,16 @@ begin
     into v_restricted, v_access_until
     from public.owner_subscriptions s where s.owner_id = v_user;
   elsif v_role = 'tenant' then
-    select p.owner_id into v_owner_id
+    select count(*)::integer,
+           count(*) filter (where s.status = 'suspended'
+             and (s.temporary_access_until is null or s.temporary_access_until <= now()))::integer,
+           max(s.temporary_access_until)
+    into v_total, v_suspended, v_access_until
     from public.tenants t
     join public.properties p on p.id = t.property_id
-    where t.auth_user_id = v_user and t.account_status = 'active'
-    limit 1;
-    if v_owner_id is not null then
-      select (s.status = 'suspended' and (s.temporary_access_until is null or s.temporary_access_until <= now())),
-             s.temporary_access_until
-      into v_restricted, v_access_until
-      from public.owner_subscriptions s where s.owner_id = v_owner_id;
-    end if;
+    left join public.owner_subscriptions s on s.owner_id = p.owner_id
+    where t.auth_user_id = v_user and t.account_status = 'active';
+    v_restricted := v_total > 0 and v_suspended > 0;
   elsif v_role = 'landlord' then
     select count(*)::integer,
            count(*) filter (where s.status = 'suspended'
@@ -624,7 +623,7 @@ begin
     join public.landlords l on l.id = p.landlord_id
     left join public.owner_subscriptions s on s.owner_id = p.owner_id
     where l.auth_user_id = v_user or l.id = v_user;
-    v_restricted := v_total > 0 and v_suspended = v_total;
+    v_restricted := v_total > 0 and v_suspended > 0;
   end if;
 
   return jsonb_build_object(
