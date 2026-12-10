@@ -76,7 +76,7 @@ Deno.serve(async (req: Request) => {
     // property-scoped subscription tables. Check this first, then retain the
     // existing property payment path for older clients during rollout.
     const ownerPaymentResponse = await supabaseFetch(
-      `owner_subscription_payments?reference=eq.${encodeURIComponent(reference)}&select=id,amount,status,owner_id,settled_at`,
+      `owner_subscription_payments?reference=eq.${encodeURIComponent(reference)}&select=id,amount,status,owner_id,settled_at,legacy_payment_id`,
     );
     if (!ownerPaymentResponse.ok) {
       throw new Error("Could not look up the owner subscription payment.");
@@ -108,6 +108,22 @@ Deno.serve(async (req: Request) => {
         throw new Error(`Owner subscription settlement failed: ${await settlementResponse.text()}`);
       }
       const settlement = await settlementResponse.json();
+      if (ownerPayment.legacy_payment_id) {
+        const legacyUpdate = await supabaseFetch(
+          `subscription_payments?id=eq.${encodeURIComponent(ownerPayment.legacy_payment_id)}`,
+          {
+            method: "PATCH",
+            headers: { Prefer: "return=minimal" },
+            body: JSON.stringify({
+              status: "success",
+              paid_at: verified.paid_at ?? new Date().toISOString(),
+            }),
+          },
+        );
+        if (!legacyUpdate.ok) {
+          throw new Error("Owner payment settled, but its legacy payment audit row could not be updated.");
+        }
+      }
       return jsonResponse({
         success: true,
         received: true,
@@ -130,6 +146,70 @@ Deno.serve(async (req: Request) => {
     const expectedAmount = Math.round(Number(payment.amount) * 100);
     if (expectedAmount !== Number(verified.amount)) {
       throw new Error("Verified Paystack amount does not match the recorded payment.");
+    }
+
+    // A checkout created by an older app version may complete after the
+    // owner-level cutover. Route that verified money into the new owner wallet
+    // instead of extending a property-scoped subscription a second time.
+    if (payment.status === "pending" || payment.status === "processing") {
+      const accountResponse = await supabaseFetch(
+        `owner_subscription_accounts?owner_id=eq.${encodeURIComponent(payment.owner_id)}&select=owner_id,status`,
+      );
+      if (!accountResponse.ok) throw new Error("Could not check the owner's new subscription account.");
+      const accounts = await accountResponse.json();
+      if (Array.isArray(accounts) && accounts.length === 1 && accounts[0].status !== "cancelled") {
+        const createOwnerPayment = await supabaseFetch("owner_subscription_payments", {
+          method: "POST",
+          headers: { Prefer: "return=representation" },
+          body: JSON.stringify({
+            owner_id: payment.owner_id,
+            legacy_payment_id: payment.id,
+            amount: Number(payment.amount),
+            payment_method: "paystack",
+            reference,
+            status: "successful",
+            paid_at: verified.paid_at ?? new Date().toISOString(),
+          }),
+        });
+        if (!createOwnerPayment.ok) {
+          throw new Error("Could not transfer the verified legacy checkout into the owner subscription wallet.");
+        }
+        const transferredRows = await createOwnerPayment.json();
+        const transferredPayment = transferredRows?.[0];
+        if (!transferredPayment?.id) {
+          throw new Error("The transferred owner subscription payment record was not returned.");
+        }
+        const transferredSettlement = await supabaseFetch("rpc/settle_jumaa_owner_subscription_payment", {
+          method: "POST",
+          body: JSON.stringify({ p_payment_id: transferredPayment.id }),
+        });
+        if (!transferredSettlement.ok) {
+          throw new Error(`Owner-level settlement of the legacy checkout failed: ${await transferredSettlement.text()}`);
+        }
+        const settlement = await transferredSettlement.json();
+        const legacyUpdate = await supabaseFetch(
+          `subscription_payments?id=eq.${encodeURIComponent(payment.id)}`,
+          {
+            method: "PATCH",
+            headers: { Prefer: "return=minimal" },
+            body: JSON.stringify({
+              status: "success",
+              paid_at: verified.paid_at ?? new Date().toISOString(),
+            }),
+          },
+        );
+        if (!legacyUpdate.ok) {
+          throw new Error("Owner payment settled, but its legacy payment audit row could not be updated.");
+        }
+        return jsonResponse({
+          success: true,
+          received: true,
+          processed: !settlement?.already_processed,
+          migrated_legacy_checkout: true,
+          reference,
+          ...settlement,
+        });
+      }
     }
 
     const settlementResponse = await supabaseFetch("rpc/process_jumaa_subscription_payment", {
