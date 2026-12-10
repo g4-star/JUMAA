@@ -913,6 +913,8 @@ class _DashboardPageState extends State<DashboardPage> {
   bool _checkingAccountStatus = true;
   bool _isSuspended = false;
   String _suspensionReason = '';
+  final GlobalKey<_TenantsPageState> _tenantsPageKey =
+      GlobalKey<_TenantsPageState>();
 
   static const String _suspendedMessage =
       'This account is suspended and currently unavailable. '
@@ -1023,7 +1025,7 @@ class _DashboardPageState extends State<DashboardPage> {
     ),
     const OwnerApartmentManagementPage(),
     const LandlordsPage(),
-    const TenantsPage(),
+    TenantsPage(key: _tenantsPageKey),
     const ChatListScreen(),
     const OwnerPaymentsPage(),
     const _SubscriptionsPlaceholderPage(),
@@ -1040,6 +1042,14 @@ class _DashboardPageState extends State<DashboardPage> {
     setState(() {
       currentIndex = index;
     });
+
+    // Refresh occupants when the owner returns to the Tenants tab.
+    if (index == 3) {
+      final tenantsState = _tenantsPageKey.currentState;
+      if (tenantsState != null) {
+        unawaited(tenantsState._loadTenants());
+      }
+    }
   }
 
   @override
