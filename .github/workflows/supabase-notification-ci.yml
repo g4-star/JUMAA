@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'supabase/functions/send-jumaa-notification/**'
+      - 'supabase/functions/delete-tenant-account/**'
       - 'supabase/functions/paystack-webhook/**'
       - 'supabase/functions/_shared/**'
       - 'supabase/config.toml'
@@ -33,4 +34,5 @@ jobs:
         run: |
           deno check \
             supabase/functions/send-jumaa-notification/index.ts \
+            supabase/functions/delete-tenant-account/index.ts \
             supabase/functions/paystack-webhook/index.ts
