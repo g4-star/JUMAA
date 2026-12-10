@@ -12,6 +12,7 @@ import 'landlord_messages_page.dart';
 import 'landlord_payments_page.dart';
 import 'landlord_notifications_page.dart';
 import 'landlord_settings_page.dart';
+import '../../utils/subscription_access_policy.dart';
 
 class LandlordDashboardPage extends StatefulWidget {
   final Landlord landlord;
@@ -77,6 +78,7 @@ class _LandlordDashboardPageState extends State<LandlordDashboardPage> {
 
     _loadLandlordUnits();
     _loadPropertySuspensionStatus();
+    _loadSubscriptionAccess();
   }
 
   Future<void> _loadLandlordUnits() async {
@@ -188,6 +190,7 @@ class _LandlordDashboardPageState extends State<LandlordDashboardPage> {
       assignedUnits.where((u) => u.status == 'Under Maintenance').length;
 
   bool _propertySuspended = false;
+  bool _subscriptionRestricted = false;
 
   Future<void> _loadPropertySuspensionStatus() async {
     final propertyId = widget.landlord.propertyId.trim();
@@ -245,8 +248,43 @@ class _LandlordDashboardPageState extends State<LandlordDashboardPage> {
     }
   }
 
+  Future<void> _loadSubscriptionAccess() async {
+    try {
+      final access = await _supabase.rpc('get_jumaa_account_access_state');
+      final restricted = access is Map && access['is_restricted'] == true;
+      if (!mounted) return;
+      setState(() {
+        _subscriptionRestricted = restricted;
+        if (restricted && !const [4, 7].contains(_currentIndex)) {
+          _currentIndex = 4;
+        }
+      });
+    } catch (error) {
+      // Do not lock a landlord out when the access-state service is unavailable.
+      debugPrint('LANDLORD SUBSCRIPTION ACCESS CHECK ERROR: $error');
+    }
+  }
+
   Future<void> _openPage(int index) async {
     debugPrint('LANDLORD NAV DEBUG: _openPage called with index=$index');
+
+    await _loadSubscriptionAccess();
+
+    if (_subscriptionRestricted) {
+      if (!const [4, 7].contains(index)) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('The property owner subscription is suspended. You can still use Messages and Settings.'),
+            ),
+          );
+        }
+        return;
+      }
+      if (!mounted) return;
+      setState(() => _currentIndex = index);
+      return;
+    }
 
     // Dashboard is always available.
     if (index == 0) {
@@ -334,58 +372,74 @@ class _LandlordDashboardPageState extends State<LandlordDashboardPage> {
       body: IndexedStack(index: _currentIndex, children: pages),
       bottomNavigationBar: NavigationBar(
         height: 64,
-        selectedIndex: _currentIndex,
-        onDestinationSelected: _openPage,
+        selectedIndex: _subscriptionRestricted
+            ? (_currentIndex == 4 ? 0 : 1)
+            : _currentIndex,
+        onDestinationSelected: (visibleIndex) => _openPage(
+          _subscriptionRestricted ? const [4, 7][visibleIndex] : visibleIndex,
+        ),
         labelBehavior: NavigationDestinationLabelBehavior.onlyShowSelected,
         labelTextStyle: const WidgetStatePropertyAll(
           TextStyle(fontSize: 10, fontWeight: FontWeight.w500),
         ),
-
-        indicatorShape: RoundedRectangleBorder(
+        indicatorShape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.all(Radius.circular(8)),
         ),
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.dashboard_outlined, size: 20),
-            selectedIcon: Icon(Icons.dashboard, size: 20),
-            label: 'Dashboard',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.calendar_month_outlined, size: 20),
-            selectedIcon: Icon(Icons.calendar_month, size: 20),
-            label: 'Booking',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.apartment_outlined, size: 20),
-            selectedIcon: Icon(Icons.apartment, size: 20),
-            label: 'Apartment',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.people_outline, size: 20),
-            selectedIcon: Icon(Icons.people, size: 20),
-            label: 'Tenants',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.chat_bubble_outline, size: 20),
-            selectedIcon: Icon(Icons.chat_bubble, size: 20),
-            label: 'Messages',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.payments_outlined, size: 20),
-            selectedIcon: Icon(Icons.payments, size: 20),
-            label: 'Payments',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.notifications_outlined, size: 20),
-            selectedIcon: Icon(Icons.notifications, size: 20),
-            label: 'Alerts',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.settings_outlined, size: 20),
-            selectedIcon: Icon(Icons.settings, size: 20),
-            label: 'Settings',
-          ),
-        ],
+        destinations: _subscriptionRestricted
+            ? const [
+                NavigationDestination(
+                  icon: Icon(Icons.chat_bubble_outline, size: 20),
+                  selectedIcon: Icon(Icons.chat_bubble, size: 20),
+                  label: 'Messages',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.settings_outlined, size: 20),
+                  selectedIcon: Icon(Icons.settings, size: 20),
+                  label: 'Settings',
+                ),
+              ]
+            : const [
+                NavigationDestination(
+                  icon: Icon(Icons.dashboard_outlined, size: 20),
+                  selectedIcon: Icon(Icons.dashboard, size: 20),
+                  label: 'Dashboard',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.calendar_month_outlined, size: 20),
+                  selectedIcon: Icon(Icons.calendar_month, size: 20),
+                  label: 'Booking',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.apartment_outlined, size: 20),
+                  selectedIcon: Icon(Icons.apartment, size: 20),
+                  label: 'Apartment',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.people_outline, size: 20),
+                  selectedIcon: Icon(Icons.people, size: 20),
+                  label: 'Tenants',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.chat_bubble_outline, size: 20),
+                  selectedIcon: Icon(Icons.chat_bubble, size: 20),
+                  label: 'Messages',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.payments_outlined, size: 20),
+                  selectedIcon: Icon(Icons.payments, size: 20),
+                  label: 'Payments',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.notifications_outlined, size: 20),
+                  selectedIcon: Icon(Icons.notifications, size: 20),
+                  label: 'Alerts',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.settings_outlined, size: 20),
+                  selectedIcon: Icon(Icons.settings, size: 20),
+                  label: 'Settings',
+                ),
+              ],
       ),
       ),
     );
