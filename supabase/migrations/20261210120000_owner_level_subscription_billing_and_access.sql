@@ -965,6 +965,149 @@ $$;
 revoke all on function public.get_jumaa_access_mode() from public, anon;
 grant execute on function public.get_jumaa_access_mode() to authenticated;
 
+-- Server-side write gate: the navigation restriction is not the security
+-- boundary. This read-only helper prevents direct API writes to property and
+-- rent-management tables while preserving messages, profile settings,
+-- notifications, support requests and subscription payments.
+create or replace function public.jumaa_subscription_writes_allowed()
+returns boolean
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $
+declare
+  v_user uuid := auth.uid();
+  v_role text;
+  v_status text;
+  v_due timestamptz;
+  v_extension timestamptz;
+  v_missing integer := 0;
+  v_credit numeric(12,2) := 0;
+  v_fee numeric(12,2) := 0;
+  v_total integer := 0;
+  v_unrestricted integer := 0;
+begin
+  if v_user is null then return false; end if;
+  select lower(coalesce(role,'')) into v_role
+  from public.profiles where id = v_user;
+  if v_role is null or v_role = 'jumaa_owner' then return true; end if;
+
+  if v_role = 'owner' then
+    select status, next_payment_at, extension_until,
+           missing_rent_unit_count, credit_balance, next_monthly_fee
+      into v_status, v_due, v_extension, v_missing, v_credit, v_fee
+    from public.owner_subscription_accounts
+    where owner_id = v_user;
+    if not found or coalesce(v_missing,0) > 0 then return true; end if;
+    return not (
+      (v_status = 'suspended'
+       or (v_due is not null and v_due + interval '24 hours' <= now()))
+      and (v_extension is null or v_extension <= now())
+      and coalesce(v_credit,0) < coalesce(v_fee,0)
+    );
+  elsif v_role = 'tenant' then
+    return not exists (
+      select 1
+      from public.tenants t
+      join public.properties p on p.id = t.property_id
+      join public.owner_subscription_accounts osa on osa.owner_id = p.owner_id
+      where t.auth_user_id = v_user
+        and t.account_status = 'active'
+        and coalesce(osa.missing_rent_unit_count,0) = 0
+        and (
+          osa.status = 'suspended'
+          or (osa.next_payment_at + interval '24 hours' <= now())
+        )
+        and (osa.extension_until is null or osa.extension_until <= now())
+        and coalesce(osa.credit_balance,0) < coalesce(osa.next_monthly_fee,0)
+    );
+  elsif v_role = 'landlord' then
+    select count(*)::integer,
+      count(*) filter (where
+        coalesce(osa.missing_rent_unit_count,0) > 0
+        or (
+          coalesce(osa.status,'active') <> 'suspended'
+          and (
+            osa.next_payment_at is null
+            or osa.next_payment_at + interval '24 hours' > now()
+            or osa.extension_until > now()
+          )
+        )
+        or coalesce(osa.credit_balance,0) >= coalesce(osa.next_monthly_fee,0)
+      )::integer
+      into v_total, v_unrestricted
+    from public.landlords l
+    join public.properties p on p.landlord_id = l.id
+    left join public.owner_subscription_accounts osa on osa.owner_id = p.owner_id
+    where l.auth_user_id = v_user;
+    return v_total = 0 or v_unrestricted > 0;
+  end if;
+
+  return true;
+end;
+$;
+
+revoke all on function public.jumaa_subscription_writes_allowed() from public, anon;
+grant execute on function public.jumaa_subscription_writes_allowed() to authenticated, service_role;
+
+do $
+declare
+  v_table text;
+  v_tables text[] := array[
+    'properties','units','tenant_assignments','bookings','booking_requests',
+    'rent_charge_records','rent_payment_allocations','rent_payment_records',
+    'rent_reminders','rent_collection_accounts','rent_settings','payments',
+    'maintenance_requests','property_boosts','property_images','property_likes',
+    'unit_images','subscriptions','subscription_payments'
+  ];
+begin
+  foreach v_table in array v_tables loop
+    execute format('drop policy if exists "JUMAA subscription gate insert" on public.%I', v_table);
+    execute format(
+      'create policy "JUMAA subscription gate insert" on public.%I as restrictive for insert to authenticated with check (public.jumaa_subscription_writes_allowed())',
+      v_table
+    );
+    execute format('drop policy if exists "JUMAA subscription gate update" on public.%I', v_table);
+    execute format(
+      'create policy "JUMAA subscription gate update" on public.%I as restrictive for update to authenticated using (public.jumaa_subscription_writes_allowed()) with check (public.jumaa_subscription_writes_allowed())',
+      v_table
+    );
+    execute format('drop policy if exists "JUMAA subscription gate delete" on public.%I', v_table);
+    execute format(
+      'create policy "JUMAA subscription gate delete" on public.%I as restrictive for delete to authenticated using (public.jumaa_subscription_writes_allowed())',
+      v_table
+    );
+  end loop;
+end;
+$;
+
+-- Keep landlords and tenants able to update their own account settings while
+-- blocking them from modifying another user's record during a restriction.
+drop policy if exists "JUMAA subscription gate landlord update" on public.landlords;
+create policy "JUMAA subscription gate landlord update"
+on public.landlords as restrictive for update to authenticated
+using (
+  public.jumaa_subscription_writes_allowed()
+  or auth_user_id = (select auth.uid())
+)
+with check (
+  public.jumaa_subscription_writes_allowed()
+  or auth_user_id = (select auth.uid())
+);
+
+drop policy if exists "JUMAA subscription gate tenant update" on public.tenants;
+create policy "JUMAA subscription gate tenant update"
+on public.tenants as restrictive for update to authenticated
+using (
+  public.jumaa_subscription_writes_allowed()
+  or auth_user_id = (select auth.uid())
+)
+with check (
+  public.jumaa_subscription_writes_allowed()
+  or auth_user_id = (select auth.uid())
+);
+
 create or replace function public.grant_jumaa_owner_subscription_extension(
   p_owner_id uuid,
   p_expires_at timestamptz,
