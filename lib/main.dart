@@ -36,6 +36,7 @@ import 'screens/landlord/landlord_dashboard.dart';
 import 'screens/tenant/tenant_rent_collection_page.dart';
 import 'screens/chat/chat_screen.dart';
 import 'screens/jumaa_owner/jumaa_owner_dashboard.dart';
+import 'screens/jumaa_owner/jumaa_owner_subscription_requests_page.dart';
 import 'screens/jumaa_owner/owner_rent_collection_page.dart';
 import 'services/booking_service.dart';
 import 'services/notification_service.dart';
@@ -288,6 +289,8 @@ class _ApartmentAppState extends State<ApartmentApp> {
       const AccountThemePreferences();
 
   StreamSubscription<AuthState>? _authSubscription;
+  StreamSubscription<Map<String, dynamic>>? _notificationTapSubscription;
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
 
   @override
   void initState() {
@@ -311,7 +314,48 @@ class _ApartmentAppState extends State<ApartmentApp> {
       _loadThemeMode(nextUserId);
     });
 
+    _notificationTapSubscription =
+        NotificationService.instance.notificationTapStream.listen(
+      _handleNotificationTap,
+    );
+    final pendingTap =
+        NotificationService.instance.takePendingNotificationTap();
+    if (pendingTap != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _handleNotificationTap(pendingTap);
+      });
+    }
+
     _loadThemeMode(_themeUserId);
+  }
+
+  Future<void> _handleNotificationTap(Map<String, dynamic> data) async {
+    final screen = data['screen']?.toString() ?? '';
+    if (screen != 'owner_subscription' &&
+        screen != 'subscription_assistance_requests') {
+      return;
+    }
+
+    final user = Supabase.instance.client.auth.currentUser;
+    if (user == null) return;
+
+    try {
+      final profile = await Supabase.instance.client
+          .from('profiles')
+          .select('role')
+          .eq('id', user.id)
+          .maybeSingle();
+      final role = profile?['role']?.toString().toLowerCase() ?? '';
+
+      if (screen == 'owner_subscription' && role == 'owner') {
+        _navigatorKey.currentState?.pushNamed('/owner-subscription');
+      } else if (screen == 'subscription_assistance_requests' &&
+          role == 'jumaa_owner') {
+        _navigatorKey.currentState?.pushNamed('/subscription-assistance-requests');
+      }
+    } catch (error) {
+      debugPrint('NOTIFICATION ACTION ROUTE ERROR: $error');
+    }
   }
 
   Future<void> _loadThemeMode(String? userId) async {
@@ -364,16 +408,21 @@ class _ApartmentAppState extends State<ApartmentApp> {
   @override
   void dispose() {
     _authSubscription?.cancel();
+    _notificationTapSubscription?.cancel();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      navigatorKey: _navigatorKey,
       debugShowCheckedModeBanner: false,
       title: 'JUMAA',
       routes: {
         '/welcome': (_) => const JUMAAWelcomePage(),
+        '/owner-subscription': (_) => const OwnerSubscriptionPage(),
+        '/subscription-assistance-requests': (_) =>
+            const JumaaOwnerSubscriptionRequestsPage(),
       },
       themeMode: _themeMode,
       theme: ThemeData(
@@ -1070,7 +1119,11 @@ class _DashboardPageState extends State<DashboardPage> {
       debugPrint('OWNER SUBSCRIPTION ACCESS REFRESH ERROR: $error');
     }
 
-    if (_isSubscriptionRestricted && !const [4, 6, 7].contains(index)) {
+    if (_isSubscriptionRestricted &&
+        !SubscriptionAccessPolicy.visiblePageIndices(
+          'owner',
+          restricted: true,
+        ).contains(index)) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
@@ -1101,7 +1154,10 @@ class _DashboardPageState extends State<DashboardPage> {
     }
 
     if (_isSubscriptionRestricted) {
-      const visibleIndices = [4, 6, 7];
+      final visibleIndices = SubscriptionAccessPolicy.visiblePageIndices(
+        'owner',
+        restricted: true,
+      );
       return PopScope<Object?>(
         canPop: false,
         onPopInvokedWithResult: (didPop, result) {
