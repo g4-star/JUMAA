@@ -972,6 +972,7 @@ class _DashboardPageState extends State<DashboardPage> {
   bool _loadingDashboardData = false;
   bool _checkingAccountStatus = true;
   bool _isSuspended = false;
+  bool _isSubscriptionRestricted = false;
   String _suspensionReason = '';
   final GlobalKey<_TenantsPageState> _tenantsPageKey =
       GlobalKey<_TenantsPageState>();
@@ -984,7 +985,26 @@ class _DashboardPageState extends State<DashboardPage> {
   void initState() {
     super.initState();
     _checkAccountStatus();
+    _checkSubscriptionAccess();
     _reloadDashboardData();
+  }
+
+  Future<void> _checkSubscriptionAccess() async {
+    try {
+      final access = await OpenNestStore.supabase.rpc(
+        'get_jumaa_account_access_state',
+      );
+      final restricted = access is Map && access['is_restricted'] == true;
+      if (!mounted) return;
+      setState(() {
+        _isSubscriptionRestricted = restricted;
+        if (restricted && !const [4, 6, 7].contains(currentIndex)) {
+          currentIndex = 6;
+        }
+      });
+    } catch (error) {
+      debugPrint('OWNER SUBSCRIPTION ACCESS CHECK ERROR: $error');
+    }
   }
 
   Future<void> _checkAccountStatus() async {
@@ -1088,7 +1108,7 @@ class _DashboardPageState extends State<DashboardPage> {
     TenantsPage(key: _tenantsPageKey),
     const ChatListScreen(),
     const OwnerPaymentsPage(),
-    const _SubscriptionsPlaceholderPage(),
+    const OwnerSubscriptionPage(),
     SettingsPage(
       isDarkMode: widget.isDarkMode,
       onDarkModeChanged: widget.onDarkModeChanged,
@@ -1096,14 +1116,37 @@ class _DashboardPageState extends State<DashboardPage> {
     ),
   ];
 
-  void _selectPage(int index) {
+  Future<void> _selectPage(int index) async {
     if (!mounted) return;
 
+    try {
+      final access = await OpenNestStore.supabase.rpc(
+        'get_jumaa_account_access_state',
+      );
+      final restricted = access is Map && access['is_restricted'] == true;
+      if (mounted && _isSubscriptionRestricted != restricted) {
+        setState(() {
+          _isSubscriptionRestricted = restricted;
+          if (restricted && !const [4, 6, 7].contains(currentIndex)) {
+            currentIndex = 6;
+          }
+        });
+      }
+      if (restricted && !const [4, 6, 7].contains(index)) {
+        index = 6;
+      }
+    } catch (error) {
+      debugPrint('OWNER SUBSCRIPTION ACCESS REFRESH ERROR: $error');
+      if (_isSubscriptionRestricted && !const [4, 6, 7].contains(index)) {
+        index = 6;
+      }
+    }
+
+    if (!mounted) return;
     setState(() {
       currentIndex = index;
     });
 
-    // Refresh occupants when the owner returns to the Tenants tab.
     if (index == 3) {
       final tenantsState = _tenantsPageKey.currentState;
       if (tenantsState != null) {
@@ -1156,7 +1199,17 @@ class _DashboardPageState extends State<DashboardPage> {
       canPop: false,
       onPopInvokedWithResult: (didPop, result) {
         if (didPop) return;
-        if (currentIndex != 0) {
+        if (_isSubscriptionRestricted) {
+          if (currentIndex != 6) {
+            _selectPage(6);
+          } else {
+            ScaffoldMessenger.of(context)
+              ..hideCurrentSnackBar()
+              ..showSnackBar(
+                const SnackBar(content: Text('Your subscription page is available while your account is restricted.')),
+              );
+          }
+        } else if (currentIndex != 0) {
           _selectPage(0);
         } else {
           ScaffoldMessenger.of(context)
@@ -1179,9 +1232,40 @@ class _DashboardPageState extends State<DashboardPage> {
         child: NavigationBar(
           height: 64,
           labelBehavior: NavigationDestinationLabelBehavior.onlyShowSelected,
-          selectedIndex: currentIndex,
-          onDestinationSelected: _selectPage,
-          destinations: const [
+          selectedIndex: _isSubscriptionRestricted
+              ? SubscriptionAccessPolicy.visiblePageIndices(
+                  'owner',
+                  restricted: true,
+                ).indexOf(currentIndex)
+              : currentIndex,
+          onDestinationSelected: (visibleIndex) {
+            final visible = _isSubscriptionRestricted
+                ? SubscriptionAccessPolicy.visiblePageIndices(
+                    'owner',
+                    restricted: true,
+                  )
+                : List<int>.generate(pages.length, (index) => index);
+            _selectPage(visible[visibleIndex]);
+          },
+          destinations: _isSubscriptionRestricted
+              ? const [
+                  NavigationDestination(
+                    icon: Icon(Icons.chat_bubble_outline, size: 20),
+                    selectedIcon: Icon(Icons.chat_bubble, size: 20),
+                    label: 'Messages',
+                  ),
+                  NavigationDestination(
+                    icon: Icon(Icons.workspace_premium_outlined, size: 20),
+                    selectedIcon: Icon(Icons.workspace_premium, size: 20),
+                    label: 'Subscriptions',
+                  ),
+                  NavigationDestination(
+                    icon: Icon(Icons.settings_outlined, size: 20),
+                    selectedIcon: Icon(Icons.settings, size: 20),
+                    label: 'Settings',
+                  ),
+                ]
+              : const [
             NavigationDestination(
               icon: Icon(Icons.dashboard_outlined, size: 20),
               selectedIcon: Icon(Icons.dashboard, size: 20),
