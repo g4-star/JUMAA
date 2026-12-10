@@ -331,6 +331,7 @@ class _OwnerSubscriptionManagementPageState
             const Divider(height: 22),
             _detail('Combined monthly rental value', _money(account['monthly_rental_value'])),
             _detail('Upcoming monthly fee', _money(fee)),
+            _detail('Units missing rent', (account['missing_rent_unit_count'] ?? 0).toString()),
             _detail('Available subscription credit', _money(credit)),
             _detail('Amount currently to fund', _money(amountDue)),
             _detail('Next renewal date', _date(account['next_payment_at'])),
