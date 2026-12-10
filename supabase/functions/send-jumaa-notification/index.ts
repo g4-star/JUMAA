@@ -942,10 +942,18 @@ Deno.serve(async (req) => {
 
       for (const tokenRecord of tokens) {
         try {
+          const notificationType = String(notification.type ?? "general");
+          const isSubscriptionSupportRequest =
+            notificationType === "subscription_assistance_request";
           await sendFcmNotification(tokenRecord.token, title, message, {
-            type: String(notification.type ?? "general"),
+            type: notificationType,
             notification_id: String(notification.id),
             property_id: String(notification.property_id ?? ""),
+            ...(isSubscriptionSupportRequest
+              ? { screen: "subscription_assistance_requests", action: "review_request" }
+              : notificationType.startsWith("subscription_")
+                ? { screen: "owner_subscription", action: "pay_now" }
+                : {}),
           });
 
           pushResults.push({
@@ -970,10 +978,21 @@ Deno.serve(async (req) => {
           const safeName = escapeHtml(String(recipient.full_name ?? "JUMAA user"));
           const safeTitle = escapeHtml(String(title));
           const safeMessage = escapeHtml(String(message));
+          const notificationType = String(notification.type ?? "general");
+          const isSubscriptionSupportRequest =
+            notificationType === "subscription_assistance_request";
+          const actionUrl = isSubscriptionSupportRequest
+            ? "jumaa://open/subscription-assistance-requests"
+            : notificationType.startsWith("subscription_")
+              ? "jumaa://open/owner-subscription"
+              : null;
+          const actionButton = actionUrl
+            ? `<p style="margin:24px 0"><a href="${actionUrl}" style="display:inline-block;padding:13px 22px;background:#0B3D2E;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:700">${isSubscriptionSupportRequest ? "Review Request" : "Pay Now"}</a></p><p>Or open JUMAA and go to ${isSubscriptionSupportRequest ? "Owner Subscriptions" : "Subscriptions"}.</p>`
+            : "<p>Open JUMAA to view the full update and take any required action.</p>";
           await sendBrevoEmail(
             recipient.email,
             String(title),
-            `<div style="font-family:Arial,sans-serif;line-height:1.65"><h2>${safeTitle}</h2><p>Hello <strong>${safeName}</strong>,</p><p>${safeMessage}</p><p>Open JUMAA to view the full update and take any required action.</p></div>`,
+            `<div style="font-family:Arial,sans-serif;line-height:1.65"><h2>${safeTitle}</h2><p>Hello <strong>${safeName}</strong>,</p><p>${safeMessage}</p>${actionButton}</div>`,
           );
           emailSent = true;
         } catch (error) {
