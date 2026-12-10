@@ -95,8 +95,9 @@ Deno.serve(async (req: Request) => {
       return json({ success: false, error: "The payment amount exceeds the permitted limit. Contact JUMAA support." }, 400);
     }
 
+    const recentPendingSince = new Date(Date.now() - 15 * 60 * 1000).toISOString();
     const pendingResponse = await db(
-      `owner_subscription_payments?owner_subscription_id=eq.${encodeURIComponent(subscription.id)}&status=in.(pending,processing)&select=id&limit=1`,
+      `owner_subscription_payments?owner_subscription_id=eq.${encodeURIComponent(subscription.id)}&status=in.(pending,processing)&created_at=gte.${encodeURIComponent(recentPendingSince)}&select=id&limit=1`,
     );
     if (!pendingResponse.ok) throw new Error("Could not check existing payment attempts.");
     if ((await pendingResponse.json()).length > 0) {
