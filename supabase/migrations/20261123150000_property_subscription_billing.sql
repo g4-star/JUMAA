@@ -778,6 +778,7 @@ declare
   v_pending numeric(12,2);
   v_new_available numeric(12,2);
   v_adjustment_id uuid;
+  v_notification_id uuid;
 begin
   if v_admin is null or not exists (
     select 1 from public.profiles p
