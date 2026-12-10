@@ -4291,6 +4291,18 @@ class _OwnerUnitsManagementPageState extends State<OwnerUnitsManagementPage> {
                       return;
                     }
 
+                    final monthlyRent = double.tryParse(rent);
+                    if (monthlyRent == null ||
+                        !monthlyRent.isFinite ||
+                        monthlyRent <= 0) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Enter a valid monthly rent greater than zero.'),
+                        ),
+                      );
+                      return;
+                    }
+
                     final messenger = ScaffoldMessenger.of(context);
                     final navigator = Navigator.of(context);
 
@@ -4299,7 +4311,7 @@ class _OwnerUnitsManagementPageState extends State<OwnerUnitsManagementPage> {
                         'property_id': widget.property.id,
                         'unit_number': number,
                         'unit_type': type,
-                        'monthly_rent': double.tryParse(rent) ?? 0,
+                        'monthly_rent': monthlyRent,
                         'status': selectedStatus.toLowerCase(),
                         'description': '',
                       });
@@ -16635,12 +16647,20 @@ class _RegisterApartmentPageState extends State<RegisterApartmentPage> {
                   return 'Enter number of units';
                 }
 
-                if (int.tryParse(value) == null) {
-                  return 'Enter a valid number';
+                final count = int.tryParse(value.trim());
+                if (count == null || count < 1 || count > 500) {
+                  return 'Enter a number between 1 and 500';
                 }
 
                 return null;
               },
+            ),
+            const Padding(
+              padding: EdgeInsets.only(top: 8, bottom: 12),
+              child: Text(
+                'Before creating your account, enter the monthly rent for each unit separately. Vacant units are included in the subscription calculation.',
+                style: TextStyle(fontSize: 12, color: Colors.grey),
+              ),
             ),
 
             _field(
