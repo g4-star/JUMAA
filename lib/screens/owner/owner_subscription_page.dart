@@ -68,9 +68,13 @@ class _OwnerSubscriptionPageState extends State<OwnerSubscriptionPage> {
   double get _outstanding => _number(_subscription?['outstanding_balance']);
   double get _currentFee => _number(_subscription?['current_monthly_fee']);
   double get _upcomingFee => _number(_subscription?['upcoming_monthly_fee']);
-  double get _amountDue => _outstanding > 0
-      ? _outstanding
-      : (_currentFee - _credit).clamp(0, double.infinity).toDouble();
+  double get _amountDue {
+    if (_outstanding > 0) return _outstanding;
+    final isUnpaidTrial = _subscription?['status']?.toString() == 'trial' &&
+        _currentFee == 0;
+    final applicableFee = isUnpaidTrial ? _upcomingFee : _currentFee;
+    return (applicableFee - _credit).clamp(0, double.infinity).toDouble();
+  }
 
   Future<void> _load() async {
     if (!mounted) return;
