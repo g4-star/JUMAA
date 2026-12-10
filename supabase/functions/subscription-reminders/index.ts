@@ -265,11 +265,13 @@ Deno.serve(async (req: Request) => {
         const dueLabel = dueDate.toLocaleDateString("en-KE", {
           day: "numeric", month: "long", year: "numeric", timeZone: "Africa/Nairobi",
         });
-        const amountDue = Math.max(
-          Number(subscription.outstanding_balance ?? 0),
-          Number(subscription.current_monthly_fee ?? 0) - Number(subscription.credit_balance ?? 0),
-          0,
-        );
+        const isPreDueReminder = ["7d", "3d", "1d", "due"].includes(event.reminder_key);
+        const targetMonthlyFee = isPreDueReminder
+          ? Number(subscription.upcoming_monthly_fee ?? subscription.current_monthly_fee ?? 0)
+          : Number(subscription.current_monthly_fee ?? 0);
+        const amountDue = Number(subscription.outstanding_balance ?? 0) > 0
+          ? Number(subscription.outstanding_balance)
+          : Math.max(targetMonthlyFee - Number(subscription.credit_balance ?? 0), 0);
         const extensionUntil = subscription.temporary_access_until
           ? new Date(subscription.temporary_access_until).toLocaleString("en-KE", { timeZone: "Africa/Nairobi" })
           : undefined;
@@ -321,8 +323,8 @@ Deno.serve(async (req: Request) => {
                 <h2>${escapeHtml(copy.title)}</h2>
                 <p>Hello ${escapeHtml(profile.full_name ?? "Property Owner")},</p>
                 <p>${escapeHtml(copy.message)}</p>
-                <p><strong>Current monthly subscription:</strong> KES ${Number(subscription.current_monthly_fee ?? 0).toLocaleString("en-KE")}</p>
-                <p><strong>Amount currently due:</strong> KES ${amountDue.toLocaleString("en-KE")}</p>
+                <p><strong>${isPreDueReminder ? "Upcoming monthly subscription" : "Current monthly subscription"}:</strong> KES ${targetMonthlyFee.toLocaleString("en-KE")}</p>
+                <p><strong>${Number(subscription.outstanding_balance ?? 0) > 0 ? "Outstanding balance" : "Amount to prepare"}:</strong> KES ${amountDue.toLocaleString("en-KE")}</p>
                 <p><strong>Advance credit:</strong> KES ${Number(subscription.credit_balance ?? 0).toLocaleString("en-KE")}</p>
                 <p><a href="jumaa://open/owner-subscription" style="display:inline-block;padding:12px 20px;background:#075e54;color:#fff;text-decoration:none;border-radius:6px;font-weight:bold">Pay Now</a></p>
                 <p>If the button does not open JUMAA, open the app and go to Subscriptions.</p>
