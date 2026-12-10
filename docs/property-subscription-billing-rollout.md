@@ -27,7 +27,7 @@ This rollout replaces separate property subscriptions with **one monthly subscri
 - Example: KSh 2,000 fee, KSh 3,000 payment: KSh 2,000 is applied and KSh 1,000 remains as credit. At the next KSh 2,000 renewal, the owner owes KSh 1,000.
 - If the owner then pays KSh 1,500, the remaining KSh 1,000 is settled and KSh 500 becomes credit. The following KSh 2,000 renewal then requires KSh 1,500.
 - Every charge, payment, credit creation, credit application, adjustment and suspension is recorded in the owner subscription ledger.
-- Paystack webhook settlement is idempotent. Failed or reversed payments do not create credit or restore access.
+- Paystack webhook settlement verifies the successful KES charge and is idempotent. Failed or abandoned checkout attempts never create credit or restore access. Refund/reversal event handling is not included in this first billing rollout and must be implemented before subscription refunds are offered.
 - Historical credit from the old property subscription system is quarantined as `legacy_credit_amount`; it is not automatically spendable. The JUMAA platform owner can approve a reviewed amount with a reason, which is added to the new wallet and audit ledger. Previous property payment records remain visible to owners.
 
 ## Reminders, suspension and restoration
@@ -125,7 +125,7 @@ Configure Paystack's `charge.success` webhook to the deployed `paystack-webhook`
 - Verify KSh 3,000 against a KSh 2,000 due amount leaves KSh 1,000 credit.
 - At the next KSh 2,000 renewal, verify KSh 1,000 credit leaves KSh 1,000 due.
 - Pay KSh 1,500, verify KSh 1,000 is applied and KSh 500 remains as credit; next KSh 2,000 renewal should require KSh 1,500.
-- Verify partial payments, overpayments, duplicate webhooks, failed payments and reversed payments.
+- Verify partial payments, overpayments, duplicate webhooks and failed/abandoned checkout attempts. Do not enable refunds until refund/reversal settlement is implemented and tested.
 - Verify early reminders at 7, 3 and 1 days, due-date reminder, 12-hour overdue warning and suspension at 24 hours.
 - Verify owner suspension leaves Messages, Subscriptions and Settings; landlord/tenant suspension leaves Messages and Settings.
 - Verify payment of the full outstanding balance restores access automatically.
