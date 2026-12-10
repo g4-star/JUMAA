@@ -949,6 +949,12 @@ begin
     raise exception 'The selected owner request is no longer pending.';
   end if;
 
+  update public.owner_subscription_access_extensions
+  set revoked_at = now()
+  where owner_id = p_owner_id
+    and revoked_at is null
+    and expires_at > now();
+
   insert into public.owner_subscription_access_extensions (
     owner_id, request_id, granted_by, expires_at, reason
   ) values (
@@ -1068,6 +1074,14 @@ begin
     v_payment.amount - greatest(v_funds - v_original_credit, 0),
     0
   );
+
+  if v_months > 0 then
+    update public.owner_subscription_access_extensions
+    set revoked_at = now()
+    where owner_id = v_payment.owner_id
+      and revoked_at is null
+      and expires_at > now();
+  end if;
 
   update public.owner_subscription_payments
   set amount_applied = v_payment_applied,
