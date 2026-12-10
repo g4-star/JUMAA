@@ -6936,6 +6936,28 @@ class _ApartmentsPageState extends State<ApartmentsPage> {
           'Find an Apartment',
           style: TextStyle(fontWeight: FontWeight.bold),
         ),
+        actions: [
+          TextButton.icon(
+            onPressed: _accountActionBusy ? null : _handleAccountAction,
+            icon: _accountActionBusy
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : Icon(
+                    OpenNestStore.supabase.auth.currentUser == null
+                        ? Icons.login_rounded
+                        : Icons.logout_rounded,
+                  ),
+            label: Text(
+              OpenNestStore.supabase.auth.currentUser == null
+                  ? 'Sign in'
+                  : 'Sign out',
+            ),
+          ),
+          const SizedBox(width: 8),
+        ],
       ),
       body: CustomScrollView(
         slivers: [
@@ -17472,6 +17494,7 @@ class _PublicUserPageState extends State<PublicUserPage> {
 
   String _search = '';
   bool _loadingApartments = true;
+  bool _accountActionBusy = false;
   String? _loadError;
 
   String? _selectedCounty;
@@ -17504,6 +17527,41 @@ class _PublicUserPageState extends State<PublicUserPage> {
 
     // Refresh marketplace data in the background.
     _loadApartmentsInBackground();
+  }
+
+  Future<void> _handleAccountAction() async {
+    final user = OpenNestStore.supabase.auth.currentUser;
+    if (user == null) {
+      unawaited(
+        Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => const JUMAALoginPage()),
+        ),
+      );
+      return;
+    }
+
+    if (_accountActionBusy) return;
+    setState(() => _accountActionBusy = true);
+
+    try {
+      await OpenNestStore.supabase.auth.signOut();
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('jumaa_logged_in');
+      await prefs.remove('jumaa_logged_in_email');
+      await prefs.remove('jumaa_logged_in_role');
+
+      if (mounted) {
+        setState(() {});
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not sign out: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _accountActionBusy = false);
+    }
   }
 
   Future<void> _loadApartmentsInBackground() async {
