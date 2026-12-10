@@ -735,6 +735,22 @@ class _OpenNestAuthGateState extends State<OpenNestAuthGate> {
       }
 
       // ----------------------------------------------------------
+      // VALIDATE PUBLIC MARKETPLACE SESSION
+      // ----------------------------------------------------------
+      if (role == 'user' || role == 'public' || role == 'customer') {
+        await _preparePermissionPage();
+
+        if (!mounted) return;
+
+        setState(() {
+          _loggedIn = true;
+          _loading = false;
+        });
+
+        return;
+      }
+
+      // ----------------------------------------------------------
       // INVALID SESSION
       // ----------------------------------------------------------
       await OpenNestStore.supabase.auth.signOut();
@@ -823,6 +839,13 @@ class _OpenNestAuthGateState extends State<OpenNestAuthGate> {
             });
           },
         );
+      }
+
+      // Restore authenticated marketplace users to property discovery.
+      if (_restoredRole == 'user' ||
+          _restoredRole == 'public' ||
+          _restoredRole == 'customer') {
+        return const PublicUserPage();
       }
 
       // Restore the JUMAA platform owner directly to the
