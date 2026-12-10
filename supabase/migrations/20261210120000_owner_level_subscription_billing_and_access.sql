@@ -594,7 +594,7 @@ begin
     end if;
   end loop;
 end;
-$;
+$$;
 create table if not exists public.owner_subscription_credit_adjustments (
   id uuid primary key default gen_random_uuid(),
   owner_id uuid not null references public.profiles(id) on delete restrict,
@@ -1319,5 +1319,5 @@ begin
     raise notice 'Schedule run_jumaa_owner_subscription_maintenance() every minute before production launch.';
   end if;
 end;
-$;
+$$;
 commit;
