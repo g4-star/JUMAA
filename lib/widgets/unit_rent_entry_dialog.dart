@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 Future<List<double>?> showUnitRentEntryDialog(
   BuildContext context, {
@@ -41,7 +41,7 @@ Future<List<double>?> showUnitRentEntryDialog(
                     child: ListView.separated(
                       shrinkWrap: true,
                       itemCount: unitCount,
-                      separatorBuilder: (_, __) => const SizedBox(height: 8),
+                      separatorBuilder: (_, _) => const SizedBox(height: 8),
                       itemBuilder: (context, index) => TextField(
                         controller: controllers[index],
                         keyboardType: const TextInputType.numberWithOptions(decimal: true),
