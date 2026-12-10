@@ -232,11 +232,7 @@ begin
         when status = 'trial' and now() < trial_ends_at then v_new_fee
         else monthly_fee
       end,
-      outstanding_balance = greatest(
-        case when status = 'trial' and now() < trial_ends_at then v_new_fee else monthly_fee end
-          - credit_balance,
-        0
-      ),
+      outstanding_balance = greatest(v_new_fee - credit_balance, 0),
       updated_at = now()
   where owner_id = p_owner_id;
 
@@ -339,9 +335,10 @@ begin
   for r in
     update public.owner_subscription_accounts a
     set status = 'suspended',
+        monthly_fee = next_monthly_fee,
         suspended_at = coalesce(suspended_at, now()),
         suspension_notified_at = now(),
-        outstanding_balance = greatest(monthly_fee - credit_balance, 0),
+        outstanding_balance = greatest(next_monthly_fee - credit_balance, 0),
         updated_at = now()
     where a.status in ('trial','active','past_due')
       and a.next_payment_at + interval '24 hours' <= now()
@@ -559,7 +556,9 @@ begin
 
   v_original_credit := v_account.credit_balance;
   v_funds := v_original_credit + v_payment.amount;
-  v_fee := v_account.monthly_fee;
+  -- The next-cycle rate is authoritative for the next renewal, including
+  -- payments made early during the current paid period.
+  v_fee := v_account.next_monthly_fee;
   v_due := v_account.next_payment_at;
 
   if v_fee > 0 then
