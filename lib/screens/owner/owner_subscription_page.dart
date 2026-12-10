@@ -36,6 +36,11 @@ class _OwnerSubscriptionPageState extends State<OwnerSubscriptionPage> {
     return double.tryParse(value?.toString() ?? '') ?? 0;
   }
 
+  double _unitRent(Map<String, dynamic> unit) {
+    final monthlyRent = _number(unit['monthly_rent']);
+    return monthlyRent > 0 ? monthlyRent : _number(unit['rent']);
+  }
+
   String _money(dynamic value) {
     final amount = _number(value);
     final formatted = amount == amount.roundToDouble()
@@ -103,7 +108,7 @@ class _OwnerSubscriptionPageState extends State<OwnerSubscriptionPage> {
         final propertyUnits = units.where((unit) => unit['property_id']?.toString() == id).toList();
         final rent = propertyUnits.fold<double>(
           0,
-          (sum, unit) => sum + _number(unit['monthly_rent'] ?? unit['rent']),
+          (sum, unit) => sum + _unitRent(unit),
         );
         breakdown.add({
           'id': id,
