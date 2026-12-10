@@ -435,7 +435,7 @@ begin
 
   return new;
 end;
-$;
+$$;
 
 revoke all on function public.notify_jumaa_owner_subscription_assistance_request() from public, anon, authenticated;
 drop trigger if exists jumaa_owner_subscription_assistance_request on public.owner_requests;
@@ -456,7 +456,7 @@ begin
   end if;
   return new;
 end;
-$;
+$$;
 
 drop trigger if exists require_positive_jumaa_unit_rent on public.units;
 create trigger require_positive_jumaa_unit_rent
@@ -572,7 +572,7 @@ begin
 
   return to_jsonb(v_property);
 end;
-$;
+$$;
 
 revoke all on function public.require_positive_jumaa_unit_rent() from public, anon, authenticated;
 revoke all on function public.create_owner_property_with_units(jsonb, numeric[]) from public, anon;
@@ -660,7 +660,7 @@ as $
         ))::integer
       ) - 1) * interval '1 day'
   )::date;
-$;
+$$;
 
 create or replace function public.process_jumaa_owner_subscription_renewals()
 returns jsonb
@@ -1084,7 +1084,7 @@ begin
     'legacy_credit_remaining', v_available - p_approved_amount
   );
 end;
-$;
+$$;
 
 revoke all on function public.review_jumaa_owner_legacy_credit(uuid, numeric, text) from public, anon;
 grant execute on function public.review_jumaa_owner_legacy_credit(uuid, numeric, text) to authenticated;
@@ -1133,7 +1133,7 @@ as $
       and s.status = 'suspended'
       and (s.temporary_access_until is null or s.temporary_access_until <= now())
   );
-$;
+$$;
 
 revoke all on function public.jumaa_property_subscription_is_suspended(uuid) from public, anon;
 grant execute on function public.jumaa_property_subscription_is_suspended(uuid) to authenticated, service_role;
@@ -1188,7 +1188,7 @@ begin
   if tg_op = 'DELETE' then return old; end if;
   return new;
 end;
-$;
+$$;
 
 create or replace function public.jumaa_guard_suspended_owner_property_writes()
 returns trigger
@@ -1247,7 +1247,7 @@ begin
   if tg_op = 'DELETE' then return old; end if;
   return new;
 end;
-$;
+$$;
 
 revoke all on function public.jumaa_guard_suspended_property_writes() from public, anon, authenticated;
 revoke all on function public.jumaa_guard_suspended_owner_property_writes() from public, anon, authenticated;
@@ -1257,7 +1257,7 @@ create trigger jumaa_guard_suspended_owner_property_writes
 before insert or update or delete on public.properties
 for each row execute function public.jumaa_guard_suspended_owner_property_writes();
 
-do $
+do $$
 declare
   r record;
   v_policy_tables text[] := array[
@@ -1324,6 +1324,6 @@ begin
     end if;
   end loop;
 end;
-$;
+$$;
 
 commit;
