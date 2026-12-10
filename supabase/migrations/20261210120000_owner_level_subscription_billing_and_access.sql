@@ -17,6 +17,10 @@ create table if not exists public.owner_subscription_accounts (
   next_payment_at timestamptz not null default (now() + interval '30 days'),
   billing_anchor_day smallint not null default (extract(day from (now() + interval '30 days'))::smallint)
     check (billing_anchor_day between 1 and 31),
+  missing_rent_unit_count integer not null default 0 check (missing_rent_unit_count >= 0),
+  rent_setup_completed_at timestamptz,
+  first_rent_setup_completed_at timestamptz,
+  had_legacy_subscription boolean not null default false,
   credit_balance numeric(12,2) not null default 0 check (credit_balance >= 0),
   outstanding_balance numeric(12,2) not null default 0 check (outstanding_balance >= 0),
   extension_until timestamptz,
@@ -236,9 +240,11 @@ as $$
 declare
   v_total numeric(14,2);
   v_fee numeric(12,2);
+  v_missing integer;
+  v_unit_count integer;
   v_old public.owner_subscription_accounts%rowtype;
-  v_new_fee numeric(12,2);
   v_notification_id uuid;
+  v_first_setup boolean;
 begin
   if p_owner_id is null or not exists (
     select 1 from public.profiles p
@@ -249,8 +255,11 @@ begin
 
   perform pg_advisory_xact_lock(hashtextextended(p_owner_id::text, 0));
 
-  select coalesce(sum(coalesce(u.monthly_rent, u.rent, 0)), 0)::numeric(14,2)
-    into v_total
+  select
+    count(*)::integer,
+    count(*) filter (where coalesce(u.monthly_rent, u.rent, 0) <= 0)::integer,
+    coalesce(sum(coalesce(u.monthly_rent, u.rent, 0)), 0)::numeric(14,2)
+  into v_unit_count, v_missing, v_total
   from public.properties pr
   join public.units u on u.property_id = pr.id
   where pr.owner_id = p_owner_id;
@@ -263,33 +272,145 @@ begin
   for update;
 
   if not found then
+    v_first_setup := v_unit_count > 0 and v_missing = 0;
     insert into public.owner_subscription_accounts (
       owner_id, monthly_rental_value, monthly_fee,
       next_monthly_rental_value, next_monthly_fee,
-      status, trial_started_at, trial_ends_at, next_payment_at, billing_anchor_day
+      status, trial_started_at, trial_ends_at, next_payment_at,
+      billing_anchor_day, missing_rent_unit_count,
+      rent_setup_completed_at, first_rent_setup_completed_at
     ) values (
-      p_owner_id, v_total, v_fee, v_total, v_fee,
-      'trial', now(), now() + interval '30 days', now() + interval '30 days',
-      extract(day from ((now() + interval '30 days') at time zone 'Africa/Nairobi'))::smallint
+      p_owner_id,
+      case when v_missing = 0 then v_total else 0 end,
+      case when v_missing = 0 then v_fee else 0 end,
+      case when v_missing = 0 then v_total else 0 end,
+      case when v_missing = 0 then v_fee else 0 end,
+      'trial',
+      now(),
+      now() + interval '30 days',
+      now() + interval '30 days',
+      extract(day from ((now() + interval '30 days') at time zone 'Africa/Nairobi'))::smallint,
+      v_missing,
+      case when v_first_setup then now() else null end,
+      case when v_first_setup then now() else null end
+    );
+
+    if v_missing > 0 then
+      insert into public.notifications (
+        user_id, title, message, type, is_read, sender_type, sender_name, action_route
+      ) values (
+        p_owner_id,
+        'Complete your property rent details',
+        'JUMAA found ' || v_missing::text
+          || ' unit(s) without a monthly rent amount. Enter the correct rent for every unit so your combined subscription can be calculated fairly. No subscription charge will be calculated from incomplete rent data.',
+        'subscription_rent_setup_required',
+        false, 'jumaa', 'JUMAA', 'subscription'
+      );
+    end if;
+    return;
+  end if;
+
+  -- Never calculate a lower subscription from incomplete unit rent data.
+  -- Keep the last complete portfolio snapshot until all units have a rent.
+  if v_missing > 0 then
+    update public.owner_subscription_accounts
+    set missing_rent_unit_count = v_missing,
+        rent_setup_completed_at = null,
+        updated_at = now()
+    where owner_id = p_owner_id;
+
+    if v_old.missing_rent_unit_count = 0 then
+      insert into public.notifications (
+        user_id, title, message, type, is_read, sender_type, sender_name, action_route
+      ) values (
+        p_owner_id,
+        'Monthly rent details need attention',
+        'JUMAA found ' || v_missing::text
+          || ' unit(s) without a monthly rent amount. Your existing subscription price is protected until all unit rents are completed. Open Subscriptions and choose Review Unit Rents.',
+        'subscription_rent_setup_required',
+        false, 'jumaa', 'JUMAA', 'subscription'
+      );
+    end if;
+    return;
+  end if;
+
+  -- First complete rent setup starts the trial for a new owner. Existing
+  -- owners retain their legacy paid-through date and do not receive a new trial.
+  if v_old.missing_rent_unit_count > 0
+     or (v_old.first_rent_setup_completed_at is null and v_unit_count > 0) then
+    if not v_old.had_legacy_subscription
+       and v_old.first_rent_setup_completed_at is null
+       and v_unit_count > 0 then
+      update public.owner_subscription_accounts
+      set monthly_rental_value = v_total,
+          monthly_fee = v_fee,
+          next_monthly_rental_value = v_total,
+          next_monthly_fee = v_fee,
+          status = 'trial',
+          trial_started_at = now(),
+          trial_ends_at = now() + interval '30 days',
+          next_payment_at = now() + interval '30 days',
+          billing_anchor_day = extract(day from ((now() + interval '30 days') at time zone 'Africa/Nairobi'))::smallint,
+          missing_rent_unit_count = 0,
+          rent_setup_completed_at = now(),
+          first_rent_setup_completed_at = now(),
+          outstanding_balance = 0,
+          updated_at = now()
+      where owner_id = p_owner_id;
+    else
+      update public.owner_subscription_accounts
+      set monthly_rental_value = v_total,
+          next_monthly_rental_value = v_total,
+          next_monthly_fee = v_fee,
+          monthly_fee = case
+            when v_old.had_legacy_subscription
+              or (status = 'trial' and now() < trial_ends_at) then v_fee
+            else monthly_fee
+          end,
+          next_payment_at = case
+            when next_payment_at <= now() then now()
+            else next_payment_at
+          end,
+          missing_rent_unit_count = 0,
+          rent_setup_completed_at = now(),
+          first_rent_setup_completed_at = coalesce(first_rent_setup_completed_at, now()),
+          outstanding_balance = greatest(v_fee - credit_balance, 0),
+          updated_at = now()
+      where owner_id = p_owner_id;
+    end if;
+
+    insert into public.notifications (
+      user_id, title, message, type, is_read, sender_type, sender_name, action_route
+    ) values (
+      p_owner_id,
+      'Your property rent setup is complete',
+      'JUMAA has recorded monthly rent for all your units. Your combined monthly rental value is KSh '
+        || to_char(v_total, 'FM999,999,999,990.00')
+        || ' and your upcoming monthly subscription is KSh '
+        || to_char(v_fee, 'FM999,999,990.00')
+        || '. Your subscription details are now ready.',
+      'subscription_rent_setup_completed',
+      false, 'jumaa', 'JUMAA', 'subscription'
     );
     return;
   end if;
 
-  v_new_fee := v_fee;
-
   update public.owner_subscription_accounts
   set monthly_rental_value = v_total,
       next_monthly_rental_value = v_total,
-      next_monthly_fee = v_new_fee,
+      next_monthly_fee = v_fee,
       monthly_fee = case
-        when status = 'trial' and now() < trial_ends_at then v_new_fee
+        when status = 'trial' and now() < trial_ends_at then v_fee
         else monthly_fee
       end,
-      outstanding_balance = greatest(v_new_fee - credit_balance, 0),
+      missing_rent_unit_count = 0,
+      rent_setup_completed_at = coalesce(rent_setup_completed_at, now()),
+      first_rent_setup_completed_at = coalesce(first_rent_setup_completed_at, now()),
+      outstanding_balance = greatest(v_fee - credit_balance, 0),
       updated_at = now()
   where owner_id = p_owner_id;
 
-  if v_old.next_monthly_fee is distinct from v_new_fee
+  if v_old.next_monthly_fee is distinct from v_fee
      or v_old.next_monthly_rental_value is distinct from v_total then
     insert into public.notifications (
       user_id, title, message, type, is_read, sender_type, sender_name, action_route
@@ -299,13 +420,10 @@ begin
       'Your combined monthly rental value is now KSh '
         || to_char(v_total, 'FM999,999,999,990.00')
         || '. Your upcoming monthly JUMAA subscription is KSh '
-        || to_char(v_new_fee, 'FM999,999,990.00')
+        || to_char(v_fee, 'FM999,999,990.00')
         || '. Your current paid period remains unchanged; the new amount applies at your next renewal.',
       'subscription_amount_changed',
-      false,
-      'jumaa',
-      'JUMAA',
-      'subscription'
+      false, 'jumaa', 'JUMAA', 'subscription'
     ) returning id into v_notification_id;
   end if;
 end;
@@ -411,6 +529,7 @@ begin
             now()
           ) at time zone 'Africa/Nairobi'
         ))::smallint,
+        had_legacy_subscription = true,
         status = case
           when r.latest_paid_through > now() then 'active'
           when r.latest_trial_through > now() then 'trial'
@@ -569,6 +688,7 @@ begin
     select owner_id, next_monthly_fee, credit_balance, next_payment_at
     from public.owner_subscription_accounts
     where status <> 'cancelled'
+      and missing_rent_unit_count = 0
       and next_payment_at <= now()
       and next_monthly_fee > 0
       and credit_balance >= next_monthly_fee
@@ -626,6 +746,7 @@ begin
       outstanding_balance = greatest(next_monthly_fee - credit_balance, 0),
       updated_at = now()
   where status in ('trial','active','past_due')
+    and missing_rent_unit_count = 0
     and next_payment_at <= now()
     and credit_balance < next_monthly_fee;
 
@@ -638,6 +759,7 @@ begin
         outstanding_balance = greatest(next_monthly_fee - credit_balance, 0),
         updated_at = now()
     where a.status in ('trial','active','past_due')
+      and a.missing_rent_unit_count = 0
       and a.next_payment_at + interval '24 hours' <= now()
       and a.credit_balance < a.next_monthly_fee
       and (a.extension_until is null or a.extension_until <= now())
@@ -654,6 +776,66 @@ $$;
 revoke all on function public.enforce_jumaa_owner_subscription_suspensions() from public, anon, authenticated;
 grant execute on function public.enforce_jumaa_owner_subscription_suspensions() to service_role;
 
+create or replace function public.update_jumaa_owner_unit_rents(p_updates jsonb)
+returns integer
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $
+declare
+  v_owner uuid := auth.uid();
+  v_requested integer;
+  v_distinct integer;
+  v_updated integer := 0;
+begin
+  if v_owner is null or not exists (
+    select 1 from public.profiles p where p.id = v_owner and p.role = 'owner'
+  ) then
+    raise exception 'Only a signed-in property owner can update unit rents.';
+  end if;
+  if jsonb_typeof(p_updates) <> 'array' then
+    raise exception 'Unit rent updates must be provided as a list.';
+  end if;
+
+  select count(*)::integer, count(distinct (x.unit_id))::integer
+    into v_requested, v_distinct
+  from jsonb_to_recordset(p_updates) as x(unit_id uuid, monthly_rent numeric);
+
+  if v_requested = 0 or v_requested <> v_distinct then
+    raise exception 'Provide at least one unit and do not repeat unit IDs.';
+  end if;
+  if exists (
+    select 1 from jsonb_to_recordset(p_updates) as x(unit_id uuid, monthly_rent numeric)
+    where x.unit_id is null or x.monthly_rent is null or x.monthly_rent <= 0
+  ) then
+    raise exception 'Every unit must have a monthly rent greater than zero.';
+  end if;
+  if exists (
+    select 1
+    from jsonb_to_recordset(p_updates) as x(unit_id uuid, monthly_rent numeric)
+    left join public.units u on u.id = x.unit_id
+    left join public.properties p on p.id = u.property_id
+    where p.owner_id is distinct from v_owner
+  ) then
+    raise exception 'One or more units do not belong to your properties.';
+  end if;
+
+  update public.units u
+  set monthly_rent = x.monthly_rent
+  from jsonb_to_recordset(p_updates) as x(unit_id uuid, monthly_rent numeric)
+  where u.id = x.unit_id;
+
+  get diagnostics v_updated = row_count;
+  if v_updated <> v_requested then
+    raise exception 'Not all unit rents were updated.';
+  end if;
+  return v_updated;
+end;
+$;
+
+revoke all on function public.update_jumaa_owner_unit_rents(jsonb) from public, anon;
+grant execute on function public.update_jumaa_owner_unit_rents(jsonb) to authenticated;
+
 create or replace function public.get_jumaa_access_mode()
 returns text
 language plpgsql
@@ -668,6 +850,7 @@ declare
   v_status text;
   v_due timestamptz;
   v_extension timestamptz;
+  v_missing integer := 0;
 begin
   if v_user is null then raise exception 'Authentication is required.'; end if;
 
@@ -678,9 +861,10 @@ begin
 
   if v_role = 'owner' then
     perform public.enforce_jumaa_owner_subscription_suspensions();
-    select status, next_payment_at, extension_until
-      into v_status, v_due, v_extension
+    select status, next_payment_at, extension_until, missing_rent_unit_count
+      into v_status, v_due, v_extension, v_missing
     from public.owner_subscription_accounts where owner_id = v_user;
+    if coalesce(v_missing, 0) > 0 then return 'full'; end if;
     if v_status = 'suspended'
        or (v_due is not null and v_due + interval '24 hours' <= now()
            and (v_extension is null or v_extension <= now())) then
@@ -688,14 +872,15 @@ begin
     end if;
     return 'full';
   elsif v_role = 'tenant' then
-    select osa.status, osa.next_payment_at, osa.extension_until
-      into v_status, v_due, v_extension
+    select osa.status, osa.next_payment_at, osa.extension_until, osa.missing_rent_unit_count
+      into v_status, v_due, v_extension, v_missing
     from public.tenants t
     join public.properties p on p.id = t.property_id
     left join public.owner_subscription_accounts osa on osa.owner_id = p.owner_id
     where t.auth_user_id = v_user and t.account_status = 'active'
     order by t.created_at desc
     limit 1;
+    if coalesce(v_missing, 0) > 0 then return 'full'; end if;
     if v_status = 'suspended'
        or (v_due is not null and v_due + interval '24 hours' <= now()
            and (v_extension is null or v_extension <= now())) then
@@ -706,7 +891,9 @@ begin
     select count(*),
       count(*) filter (where
         coalesce(osa.status, 'active') <> 'suspended'
-        and (osa.next_payment_at is null or osa.next_payment_at + interval '24 hours' > now()
+        and (coalesce(osa.missing_rent_unit_count, 0) > 0
+             or osa.next_payment_at is null
+             or osa.next_payment_at + interval '24 hours' > now()
              or osa.extension_until > now())
       )
       into v_total, v_unrestricted
@@ -976,6 +1163,7 @@ begin
     select owner_id, next_payment_at, extension_until
     from public.owner_subscription_accounts
     where status <> 'cancelled'
+      and missing_rent_unit_count = 0
   loop
     if r.extension_until is not null and r.extension_until > now()
        and r.extension_until <= now() + interval '24 hours' then
