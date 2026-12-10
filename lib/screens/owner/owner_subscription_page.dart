@@ -705,7 +705,6 @@ class _OwnerSubscriptionPageState extends State<OwnerSubscriptionPage>
                         )
                       else
                         ..._properties.map(_propertyCard),
-                      const SizedBox(height: 12),
                       const SizedBox(height: 16),
                       Text(
                         'Subscription account activity',
