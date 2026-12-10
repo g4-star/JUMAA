@@ -4,9 +4,6 @@ import 'dart:convert';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'screens/owner/contact_jumaa_owner_page.dart';
-import 'screens/owner/owner_subscription_page.dart';
-import 'utils/subscription_access_policy.dart';
-import 'widgets/unit_rent_entry_dialog.dart';
 
 import 'package:firebase_core/firebase_core.dart';
 
@@ -37,7 +34,6 @@ import 'screens/landlord/landlord_dashboard.dart';
 import 'screens/tenant/tenant_rent_collection_page.dart';
 import 'screens/chat/chat_screen.dart';
 import 'screens/jumaa_owner/jumaa_owner_dashboard.dart';
-import 'screens/jumaa_owner/jumaa_owner_subscription_requests_page.dart';
 import 'screens/jumaa_owner/owner_rent_collection_page.dart';
 import 'services/booking_service.dart';
 import 'services/notification_service.dart';
@@ -290,8 +286,6 @@ class _ApartmentAppState extends State<ApartmentApp> {
       const AccountThemePreferences();
 
   StreamSubscription<AuthState>? _authSubscription;
-  StreamSubscription<Map<String, dynamic>>? _notificationTapSubscription;
-  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
 
   @override
   void initState() {
@@ -315,48 +309,7 @@ class _ApartmentAppState extends State<ApartmentApp> {
       _loadThemeMode(nextUserId);
     });
 
-    _notificationTapSubscription =
-        NotificationService.instance.notificationTapStream.listen(
-      _handleNotificationTap,
-    );
-    final pendingTap =
-        NotificationService.instance.takePendingNotificationTap();
-    if (pendingTap != null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        _handleNotificationTap(pendingTap);
-      });
-    }
-
     _loadThemeMode(_themeUserId);
-  }
-
-  Future<void> _handleNotificationTap(Map<String, dynamic> data) async {
-    final screen = data['screen']?.toString() ?? '';
-    if (screen != 'owner_subscription' &&
-        screen != 'subscription_assistance_requests') {
-      return;
-    }
-
-    final user = Supabase.instance.client.auth.currentUser;
-    if (user == null) return;
-
-    try {
-      final profile = await Supabase.instance.client
-          .from('profiles')
-          .select('role')
-          .eq('id', user.id)
-          .maybeSingle();
-      final role = profile?['role']?.toString().toLowerCase() ?? '';
-
-      if (screen == 'owner_subscription' && role == 'owner') {
-        _navigatorKey.currentState?.pushNamed('/owner-subscription');
-      } else if (screen == 'subscription_assistance_requests' &&
-          role == 'jumaa_owner') {
-        _navigatorKey.currentState?.pushNamed('/subscription-assistance-requests');
-      }
-    } catch (error) {
-      debugPrint('NOTIFICATION ACTION ROUTE ERROR: $error');
-    }
   }
 
   Future<void> _loadThemeMode(String? userId) async {
@@ -409,21 +362,16 @@ class _ApartmentAppState extends State<ApartmentApp> {
   @override
   void dispose() {
     _authSubscription?.cancel();
-    _notificationTapSubscription?.cancel();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      navigatorKey: _navigatorKey,
       debugShowCheckedModeBanner: false,
       title: 'JUMAA',
       routes: {
         '/welcome': (_) => const JUMAAWelcomePage(),
-        '/owner-subscription': (_) => const OwnerSubscriptionPage(),
-        '/subscription-assistance-requests': (_) =>
-            const JumaaOwnerSubscriptionRequestsPage(),
       },
       themeMode: _themeMode,
       theme: ThemeData(
@@ -964,7 +912,6 @@ class _DashboardPageState extends State<DashboardPage> {
   bool _loadingDashboardData = false;
   bool _checkingAccountStatus = true;
   bool _isSuspended = false;
-  bool _isSubscriptionRestricted = false;
   String _suspensionReason = '';
   final GlobalKey<_TenantsPageState> _tenantsPageKey =
       GlobalKey<_TenantsPageState>();
@@ -1007,21 +954,8 @@ class _DashboardPageState extends State<DashboardPage> {
           profile?['account_status']?.toString().toLowerCase().trim() ??
           'active';
 
-      var subscriptionRestricted = false;
-      try {
-        final access = await OpenNestStore.supabase.rpc('get_jumaa_account_access_state');
-        subscriptionRestricted =
-            access is Map && access['is_restricted'] == true;
-      } catch (error) {
-        // Fail open if the billing access service is temporarily unavailable.
-        debugPrint('OWNER SUBSCRIPTION ACCESS CHECK ERROR: $error');
-      }
-
       setState(() {
         _isSuspended = role == 'owner' && status == 'suspended';
-        _isSubscriptionRestricted =
-            role == 'owner' && subscriptionRestricted;
-        if (_isSubscriptionRestricted) currentIndex = 6;
         _suspensionReason =
             profile?['suspension_reason']?.toString().trim() ?? '';
         _checkingAccountStatus = false;
@@ -1094,7 +1028,7 @@ class _DashboardPageState extends State<DashboardPage> {
     TenantsPage(key: _tenantsPageKey),
     const ChatListScreen(),
     const OwnerPaymentsPage(),
-    const OwnerSubscriptionPage(),
+    const _SubscriptionsPlaceholderPage(),
     SettingsPage(
       isDarkMode: widget.isDarkMode,
       onDarkModeChanged: widget.onDarkModeChanged,
@@ -1102,38 +1036,8 @@ class _DashboardPageState extends State<DashboardPage> {
     ),
   ];
 
-  void _selectPage(int index) async {
+  void _selectPage(int index) {
     if (!mounted) return;
-
-    try {
-      final access = await OpenNestStore.supabase.rpc('get_jumaa_account_access_state');
-      final restricted = access is Map && access['is_restricted'] == true;
-      if (mounted && _isSubscriptionRestricted != restricted) {
-        setState(() {
-          _isSubscriptionRestricted = restricted;
-          if (restricted && !const [4, 6, 7].contains(currentIndex)) {
-            currentIndex = 6;
-          }
-        });
-      }
-    } catch (error) {
-      debugPrint('OWNER SUBSCRIPTION ACCESS REFRESH ERROR: $error');
-    }
-
-    if (_isSubscriptionRestricted &&
-        !SubscriptionAccessPolicy.visiblePageIndices(
-          'owner',
-          restricted: true,
-        ).contains(index)) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Your subscription is suspended. Messages, Subscriptions and Settings remain available.'),
-          ),
-        );
-      }
-      return;
-    }
 
     setState(() {
       currentIndex = index;
@@ -1183,50 +1087,6 @@ class _DashboardPageState extends State<DashboardPage> {
                 ),
               ],
             ),
-          ),
-        ),
-      );
-    }
-
-    if (_isSubscriptionRestricted) {
-      final visibleIndices = SubscriptionAccessPolicy.visiblePageIndices(
-        'owner',
-        restricted: true,
-      );
-      return PopScope<Object?>(
-        canPop: false,
-        onPopInvokedWithResult: (didPop, result) {
-          if (didPop) return;
-          if (currentIndex != 6) {
-            _selectPage(6);
-          } else {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('Your account is in subscription-restricted mode.')),
-            );
-          }
-        },
-        child: Scaffold(
-          body: IndexedStack(index: currentIndex, children: pages),
-          bottomNavigationBar: NavigationBar(
-            selectedIndex: currentIndex == 4 ? 0 : currentIndex == 6 ? 1 : 2,
-            onDestinationSelected: (visibleIndex) => _selectPage(visibleIndices[visibleIndex]),
-            destinations: const [
-              NavigationDestination(
-                icon: Icon(Icons.chat_bubble_outline),
-                selectedIcon: Icon(Icons.chat_bubble),
-                label: 'Messages',
-              ),
-              NavigationDestination(
-                icon: Icon(Icons.workspace_premium_outlined),
-                selectedIcon: Icon(Icons.workspace_premium),
-                label: 'Subscriptions',
-              ),
-              NavigationDestination(
-                icon: Icon(Icons.settings_outlined),
-                selectedIcon: Icon(Icons.settings),
-                label: 'Settings',
-              ),
-            ],
           ),
         ),
       );
@@ -4291,18 +4151,6 @@ class _OwnerUnitsManagementPageState extends State<OwnerUnitsManagementPage> {
                       return;
                     }
 
-                    final monthlyRent = double.tryParse(rent);
-                    if (monthlyRent == null ||
-                        !monthlyRent.isFinite ||
-                        monthlyRent <= 0) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Enter a valid monthly rent greater than zero.'),
-                        ),
-                      );
-                      return;
-                    }
-
                     final messenger = ScaffoldMessenger.of(context);
                     final navigator = Navigator.of(context);
 
@@ -4311,18 +4159,14 @@ class _OwnerUnitsManagementPageState extends State<OwnerUnitsManagementPage> {
                         'property_id': widget.property.id,
                         'unit_number': number,
                         'unit_type': type,
-                        'monthly_rent': monthlyRent,
-
-                        'rent': monthlyRent,
+                        'monthly_rent': double.tryParse(rent) ?? 0,
                         'status': selectedStatus.toLowerCase(),
                         'description': '',
                       });
 
                       if (!mounted) return;
 
-                      await OpenNestStore.loadOwnerPropertiesFromSupabase();
-                       if (!mounted) return;
-                       navigator.pop(true);
+                      navigator.pop(true);
                     } catch (e) {
                       if (!mounted) return;
 
@@ -4393,7 +4237,7 @@ class _OwnerUnitsManagementPageState extends State<OwnerUnitsManagementPage> {
           .eq('property_id', unit.propertyId)
           .eq('unit_number', unit.number);
 
-      await OpenNestStore.loadOwnerPropertiesFromSupabase();
+      await OpenNestStore.loadUnitsFromSupabase();
 
       if (!mounted) return;
 
@@ -4652,17 +4496,19 @@ class _OwnerEditUnitPageState extends State<OwnerEditUnitPage> {
   late final TextEditingController numberController;
   late final TextEditingController typeController;
   late final TextEditingController rentController;
+  late final TextEditingController tenantController;
+
   late String selectedStatus;
-  bool _saving = false;
 
   @override
   void initState() {
     super.initState();
+
     numberController = TextEditingController(text: widget.unit.number);
     typeController = TextEditingController(text: widget.unit.type);
-    rentController = TextEditingController(
-      text: widget.unit.rent.replaceAll('KSh ', '').replaceAll(',', ''),
-    );
+    rentController = TextEditingController(text: widget.unit.rent);
+    tenantController = TextEditingController(text: widget.unit.tenant);
+
     selectedStatus = widget.unit.status;
   }
 
@@ -4671,69 +4517,25 @@ class _OwnerEditUnitPageState extends State<OwnerEditUnitPage> {
     numberController.dispose();
     typeController.dispose();
     rentController.dispose();
+    tenantController.dispose();
     super.dispose();
   }
 
-  Future<void> saveUnit() async {
-    final number = numberController.text.trim();
-    final type = typeController.text.trim();
-    final monthlyRent = double.tryParse(
-      rentController.text.trim().replaceAll(',', ''),
+  void saveUnit() {
+    widget.unit.number = numberController.text.trim();
+    widget.unit.type = typeController.text.trim();
+    widget.unit.rent = rentController.text.trim();
+    widget.unit.tenant = tenantController.text.trim();
+    widget.unit.status = selectedStatus;
+
+    Navigator.pop(context);
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Unit updated successfully.'),
+        behavior: SnackBarBehavior.floating,
+      ),
     );
-
-    if (number.isEmpty || type.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Enter the unit number and type.')),
-      );
-      return;
-    }
-    if (monthlyRent == null ||
-        !monthlyRent.isFinite ||
-        monthlyRent <= 0) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Enter a monthly rent greater than zero.')),
-      );
-      return;
-    }
-
-    setState(() => _saving = true);
-    try {
-      final values = {
-        'unit_number': number,
-        'unit_type': type,
-        'monthly_rent': monthlyRent,
-        'rent': monthlyRent,
-        'status': selectedStatus.toLowerCase(),
-      };
-
-      if (widget.unit.id.isNotEmpty) {
-        await OpenNestStore.supabase
-            .from('units')
-            .update(values)
-            .eq('id', widget.unit.id);
-      } else {
-        await OpenNestStore.supabase
-            .from('units')
-            .update(values)
-            .eq('property_id', widget.unit.propertyId)
-            .eq('unit_number', widget.unit.number);
-      }
-
-      widget.unit.number = number;
-      widget.unit.type = type;
-      widget.unit.rent = monthlyRent.toString();
-      widget.unit.status = selectedStatus;
-
-      await OpenNestStore.loadOwnerPropertiesFromSupabase();
-      if (!mounted) return;
-      Navigator.pop(context, true);
-    } catch (error) {
-      if (!mounted) return;
-      setState(() => _saving = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not update unit: $error')),
-      );
-    }
   }
 
   @override
@@ -4756,7 +4558,9 @@ class _OwnerEditUnitPageState extends State<OwnerEditUnitPage> {
               border: OutlineInputBorder(),
             ),
           ),
+
           const SizedBox(height: 14),
+
           TextField(
             controller: typeController,
             decoration: const InputDecoration(
@@ -4765,49 +4569,6989 @@ class _OwnerEditUnitPageState extends State<OwnerEditUnitPage> {
               border: OutlineInputBorder(),
             ),
           ),
+
           const SizedBox(height: 14),
+
           TextField(
             controller: rentController,
-            keyboardType: const TextInputType.numberWithOptions(decimal: true),
             decoration: const InputDecoration(
-              labelText: 'Monthly rent',
-              prefixText: 'KSh ',
-              helperText: 'Changes update the upcoming subscription calculation.',
+              labelText: 'Rent',
+              prefixIcon: Icon(Icons.payments_outlined),
               border: OutlineInputBorder(),
             ),
           ),
+
           const SizedBox(height: 14),
+
+          TextField(
+            controller: tenantController,
+            decoration: const InputDecoration(
+              labelText: 'Tenant',
+              prefixIcon: Icon(Icons.person_outline),
+              border: OutlineInputBorder(),
+            ),
+          ),
+
+          const SizedBox(height: 18),
+
           DropdownButtonFormField<String>(
             initialValue: selectedStatus,
             decoration: const InputDecoration(
               labelText: 'Unit Status',
+              prefixIcon: Icon(Icons.circle_outlined),
               border: OutlineInputBorder(),
             ),
             items: const [
               DropdownMenuItem(value: 'Vacant', child: Text('Vacant')),
               DropdownMenuItem(value: 'Occupied', child: Text('Occupied')),
-              DropdownMenuItem(value: 'Maintenance', child: Text('Maintenance')),
+              DropdownMenuItem(
+                value: 'Maintenance',
+                child: Text('Maintenance'),
+              ),
+              DropdownMenuItem(value: 'Reserved', child: Text('Reserved')),
             ],
-            onChanged: _saving
-                ? null
-                : (value) {
-                    if (value != null) setState(() => selectedStatus = value);
-                  },
+            onChanged: (value) {
+              if (value != null) {
+                setState(() {
+                  selectedStatus = value;
+                });
+              }
+            },
           ),
-          const SizedBox(height: 24),
+
+          const SizedBox(height: 25),
+
           SizedBox(
             width: double.infinity,
             child: FilledButton.icon(
-              onPressed: _saving ? null : saveUnit,
-              icon: _saving
+              onPressed: saveUnit,
+              icon: const Icon(Icons.save_outlined),
+              label: const Padding(
+                padding: EdgeInsets.symmetric(vertical: 14),
+                child: Text('SAVE UNIT'),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ============================================================
+// APARTMENTS SCREEN
+// ============================================================
+
+// ============================================================
+// PUBLIC PROPERTY DETAILS PAGE
+// ============================================================
+
+class PublicPropertyDetailsPage extends StatefulWidget {
+  final Property property;
+
+  const PublicPropertyDetailsPage({super.key, required this.property});
+
+  @override
+  State<PublicPropertyDetailsPage> createState() =>
+      _PublicPropertyDetailsPageState();
+}
+
+class _PublicPropertyDetailsPageState extends State<PublicPropertyDetailsPage> {
+  bool _bookingSubmitting = false;
+  bool _openingChat = false;
+  final PageController _pageController = PageController();
+
+  int _currentPhoto = 0;
+  late List<String> _photos;
+
+  // Fallback photos used only when the owner has not uploaded
+  // property photos yet.
+  static const List<String> _fallbackPhotos = [
+    'https://images.unsplash.com/photo-1600585154340-be6161a56a0c',
+    'https://images.unsplash.com/photo-1600607687939-ce8a6c25118c',
+    'https://images.unsplash.com/photo-1600566753190-17f0baa2a6c3',
+    'https://images.unsplash.com/photo-1600047509807-ba8f99d2cdde',
+    'https://images.unsplash.com/photo-1600585154526-990dced4db0d',
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+
+    final uploadedPhotos = widget.property.imagePaths
+        .where((photo) => photo.trim().isNotEmpty)
+        .toList();
+
+    if (uploadedPhotos.isNotEmpty) {
+      _photos = List<String>.from(uploadedPhotos)..shuffle();
+    } else {
+      _photos = List<String>.from(_fallbackPhotos)..shuffle();
+    }
+  }
+
+  @override
+  void dispose() {
+    _pageController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final property = widget.property;
+
+    final units = OpenNestStore.apartments
+        .where((unit) => unit.propertyId == property.id)
+        .toList();
+
+    final availableUnits = units
+        .where((unit) => unit.status.toLowerCase() == 'vacant')
+        .toList();
+
+    return Scaffold(
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      body: CustomScrollView(
+        slivers: [
+          SliverAppBar(
+            expandedHeight: 330,
+            pinned: true,
+            backgroundColor: Theme.of(context).colorScheme.primary,
+            foregroundColor: Colors.white,
+            title: const Text(
+              'Apartment Details',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+            flexibleSpace: FlexibleSpaceBar(background: _photoGallery()),
+          ),
+
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 22, 20, 35),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // PROPERTY NAME
+                  Text(
+                    property.name.trim().isEmpty ? 'Apartment' : property.name,
+                    style: const TextStyle(
+                      fontSize: 28,
+                      fontWeight: FontWeight.w800,
+                      height: 1.15,
+                    ),
+                  ),
+
+                  const SizedBox(height: 12),
+
+                  // LOCATION
+                  if (property.location.trim().isNotEmpty)
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(
+                          Icons.location_on_rounded,
+                          size: 21,
+                          color: Theme.of(context).colorScheme.primary,
+                        ),
+                        const SizedBox(width: 7),
+                        Expanded(
+                          child: Text(
+                            property.location,
+                            style: TextStyle(
+                              fontSize: 15,
+                              color: Theme.of(context).colorScheme.onSurfaceVariant,
+                              height: 1.4,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+
+                  if (property.address.trim().isNotEmpty) ...[
+                    const SizedBox(height: 3),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(
+                          Icons.home_outlined,
+                          size: 20,
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            property.address,
+                            style: TextStyle(
+                              fontSize: 14,
+                              color: Theme.of(context).colorScheme.onSurfaceVariant,
+                              height: 1.4,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+
+                  const SizedBox(height: 22),
+
+                  // QUICK PROPERTY STATS
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _statCard(
+                          icon: Icons.apartment_rounded,
+                          value: '${units.length}',
+                          label: 'Total Units',
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: _statCard(
+                          icon: Icons.check_circle_rounded,
+                          value: '${availableUnits.length}',
+                          label: 'Available',
+                        ),
+                      ),
+                    ],
+                  ),
+
+                  const SizedBox(height: 28),
+
+                  // ABOUT
+                  const Text(
+                    'About this apartment',
+                    style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
+                  ),
+
+                  const SizedBox(height: 10),
+
+                  Text(
+                    property.description.trim().isEmpty
+                        ? 'This apartment offers comfortable living spaces in a convenient location. Contact the landlord to learn more about availability and the available units.'
+                        : property.description,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      height: 1.6,
+                      fontSize: 14.5,
+                    ),
+                  ),
+
+                  const SizedBox(height: 28),
+
+                  // AVAILABLE UNITS
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'Available Units',
+                          style: TextStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        '${availableUnits.length} available',
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.primary,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  ),
+
+                  const SizedBox(height: 12),
+
+                  if (availableUnits.isEmpty)
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(18),
+                      decoration: BoxDecoration(
+                        color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(Icons.info_outline, color: Colors.grey),
+                          SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              'There are currently no vacant units in this apartment.',
+                              style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  else
+                    ...availableUnits.map(_publicUnitCard),
+
+                  const SizedBox(height: 30),
+
+                  // LOCATION + BOOKING ACTIONS
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: _showPropertyLocation,
+                          icon: const Icon(Icons.location_on_rounded),
+                          label: const Text(
+                            'SEE LOCATION',
+                            style: TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(vertical: 16),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                          ),
+                        ),
+                      ),
+
+                      const SizedBox(width: 12),
+
+                      Expanded(
+                        child: FilledButton.icon(
+                          onPressed: availableUnits.isEmpty
+                              ? null
+                              : _openBookingForm,
+                          icon: const Icon(Icons.calendar_month_rounded),
+                          label: const Text(
+                            'BOOK NOW',
+                            style: TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                          style: FilledButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(vertical: 16),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: _openingChat ? null : _messageLandlord,
+                      icon: _openingChat
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.chat_bubble_outline_rounded),
+                      label: const Text(
+                        'MESSAGE LANDLORD',
+                        style: TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(vertical: 16),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _photoGallery() {
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        PageView.builder(
+          controller: _pageController,
+          itemCount: _photos.length,
+          onPageChanged: (index) {
+            if (!mounted) return;
+
+            setState(() {
+              _currentPhoto = index;
+            });
+          },
+          itemBuilder: (context, index) {
+            final photo = _photos[index];
+
+            // Owner-uploaded images are local files.
+            if (!photo.startsWith('http://') && !photo.startsWith('https://')) {
+              return Image.file(
+                File(photo),
+                fit: BoxFit.cover,
+                errorBuilder: (_, _, _) {
+                  return _photoFallback();
+                },
+              );
+            }
+
+            // Fallback/network images.
+            return Image.network(
+              photo,
+              fit: BoxFit.cover,
+              errorBuilder: (_, _, _) {
+                return _photoFallback();
+              },
+            );
+          },
+        ),
+
+        // DARK GRADIENT OVER PHOTO
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 0,
+          height: 110,
+          child: IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    Colors.transparent,
+                    Colors.black.withValues(alpha: 0.65),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+
+        // PHOTO COUNTER
+        Positioned(
+          right: 16,
+          bottom: 18,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+            decoration: BoxDecoration(
+              color: Colors.black.withValues(alpha: 0.55),
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Text(
+              '${_currentPhoto + 1} / ${_photos.length}',
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 12,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ),
+        ),
+
+        // DOT INDICATORS
+        Positioned(
+          left: 16,
+          bottom: 20,
+          child: Row(
+            children: List.generate(_photos.length > 7 ? 7 : _photos.length, (
+              index,
+            ) {
+              final active = index == _currentPhoto;
+
+              return AnimatedContainer(
+                duration: const Duration(milliseconds: 200),
+                margin: const EdgeInsets.only(right: 5),
+                width: active ? 20 : 7,
+                height: 7,
+                decoration: BoxDecoration(
+                  color: active ? Colors.white : Colors.white54,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              );
+            }),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _photoFallback() {
+    return Container(
+      color: const Color(0xFF0B3D2E),
+      child: const Center(
+        child: Icon(Icons.apartment_rounded, color: Colors.white, size: 75),
+      ),
+    );
+  }
+
+  Widget _statCard({
+    required IconData icon,
+    required String value,
+    required String label,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.07),
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Row(
+        children: [
+          Icon(icon, color: Theme.of(context).colorScheme.primary, size: 25),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  value,
+                  style: const TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                Text(
+                  label,
+                  style: TextStyle(fontSize: 11, color: Theme.of(context).colorScheme.onSurfaceVariant),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _publicUnitCard(Apartment unit) {
+    return Card(
+      elevation: 0,
+      margin: const EdgeInsets.only(bottom: 10),
+      color: Theme.of(context).colorScheme.surfaceContainerLow,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      child: Padding(
+        padding: const EdgeInsets.all(15),
+        child: Row(
+          children: [
+            Container(
+              width: 48,
+              height: 48,
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.primary
+                    .withValues(alpha: 0.10),
+                borderRadius: BorderRadius.circular(13),
+              ),
+              child: Icon(
+                Icons.home_outlined,
+                color: Theme.of(context).colorScheme.primary,
+              ),
+            ),
+
+            const SizedBox(width: 12),
+
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Unit ${unit.number}',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 15,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    unit.type,
+                    style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant, fontSize: 13),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    unit.rent,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.primary,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.tertiaryContainer,
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: Text(
+                'Available',
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.onTertiaryContainer,
+                  fontSize: 11,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _openBookingForm() {
+    _showBookingDialog();
+  }
+
+  Future<void> _messageLandlord() async {
+    final user = OpenNestStore.supabase.auth.currentUser;
+    if (user == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Sign in to message this property\'s landlord.'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      await Navigator.push(
+        context,
+        MaterialPageRoute(builder: (_) => const JUMAALoginPage()),
+      );
+      return;
+    }
+
+    if (_openingChat) return;
+    setState(() => _openingChat = true);
+
+    try {
+      // This server-side directory returns only contacts the signed-in
+      // account is permitted to message for this specific property.
+      final response = await OpenNestStore.supabase.rpc(
+        'get_messaging_contacts',
+        params: {'p_property_id': widget.property.id},
+      );
+      final contacts = List<Map<String, dynamic>>.from(response);
+      final landlord = contacts.cast<Map<String, dynamic>?>().firstWhere(
+        (contact) =>
+            contact?['role']?.toString().trim().toLowerCase() == 'landlord' &&
+            contact?['can_chat'] == true,
+        orElse: () => null,
+      );
+
+      final landlordId = landlord?['profile_id']?.toString() ?? '';
+      if (landlordId.isEmpty) {
+        throw Exception(
+          'This account is not permitted to message the landlord for this property.',
+        );
+      }
+
+      if (!mounted) return;
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => ChatScreen(
+            propertyId: widget.property.id,
+            landlordId: landlordId,
+            otherUserName:
+                landlord?['display_name']?.toString() ?? 'Landlord',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            e.toString().replaceFirst('Exception: ', ''),
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _openingChat = false);
+    }
+  }
+
+  Future<void> _showPropertyLocation() async {
+    final property = widget.property;
+    final latitude = property.latitude;
+    final longitude = property.longitude;
+
+    if (latitude == null || longitude == null) {
+      if (!mounted) return;
+
+      final areaParts = <String>[
+        property.location.trim(),
+        property.subcounty.trim(),
+        property.county.trim(),
+      ].where((part) => part.isNotEmpty).toList();
+
+      final areaLabel = areaParts.isEmpty
+          ? 'Location not specified'
+          : areaParts.join(', ');
+
+      await showModalBottomSheet<void>(
+        context: context,
+        backgroundColor: Colors.transparent,
+        builder: (sheetContext) {
+          return Container(
+            padding: const EdgeInsets.fromLTRB(20, 20, 20, 28),
+            decoration: BoxDecoration(
+              color: Theme.of(context).colorScheme.surface,
+              borderRadius: BorderRadius.vertical(top: Radius.circular(25)),
+            ),
+            child: SafeArea(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: Theme.of(context).colorScheme.primary
+                              .withValues(alpha: 0.1),
+                          shape: BoxShape.circle,
+                        ),
+                        child: Icon(
+                          Icons.location_on_rounded,
+                          color: Theme.of(context).colorScheme.primary,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      const Expanded(
+                        child: Text(
+                          'Property Area',
+                          style: TextStyle(
+                            fontSize: 21,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: () => Navigator.pop(sheetContext),
+                        icon: const Icon(Icons.close),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 18),
+                  Text(
+                    property.name,
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Icon(Icons.place_rounded),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            areaLabel,
+                            style: const TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Text('This is the general area provided for this property. '
+                    'An exact GPS location has not been provided by the property owner.',
+                    style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant, fontSize: 13),
+                  ),
+                  const SizedBox(height: 18),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      onPressed: () async {
+                        final mapsUrl = Uri.parse(
+                          'https://www.google.com/maps/dir/?api=1'
+                          '&destination=${Uri.encodeComponent(areaLabel)}'
+                          '&travelmode=driving',
+                        );
+
+                        final launched = await launchUrl(
+                          mapsUrl,
+                          mode: LaunchMode.externalApplication,
+                        );
+
+                        if (!launched && sheetContext.mounted) {
+                          ScaffoldMessenger.of(sheetContext).showSnackBar(
+                            const SnackBar(
+                              content: Text('Could not open Google Maps.'),
+                              behavior: SnackBarBehavior.floating,
+                            ),
+                          );
+                        }
+                      },
+                      icon: const Icon(Icons.map_rounded),
+                      label: const Text(
+                        'OPEN AREA IN MAPS',
+                        style: TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                      style: FilledButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(vertical: 16),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      );
+
+      return;
+    }
+
+    try {
+      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+
+      if (!serviceEnabled) {
+        if (!mounted) return;
+
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Please turn on Location/GPS to find the route to this apartment.',
+            ),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+        return;
+      }
+
+      LocationPermission permission = await Geolocator.checkPermission();
+
+      if (permission == LocationPermission.denied) {
+        permission = await JumaaPermissionService.instance.requestLocation();
+      }
+
+      if (permission == LocationPermission.denied) {
+        if (!mounted) return;
+
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Location permission was denied.'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+        return;
+      }
+
+      if (permission == LocationPermission.deniedForever) {
+        if (!mounted) return;
+
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Location permission is permanently denied. Enable it in app settings.',
+            ),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+        return;
+      }
+
+      final position = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+        ),
+      );
+
+      // Calculate straight-line distance only for the quick preview.
+      // The actual road route and travel time are calculated by Google Maps.
+      final distanceMeters = Geolocator.distanceBetween(
+        position.latitude,
+        position.longitude,
+        latitude,
+        longitude,
+      );
+
+      final distanceText = distanceMeters >= 1000
+          ? '${(distanceMeters / 1000).toStringAsFixed(1)} km'
+          : '${distanceMeters.round()} m';
+
+      if (!mounted) return;
+
+      await showModalBottomSheet<void>(
+        context: context,
+        backgroundColor: Colors.transparent,
+        builder: (sheetContext) {
+          return Container(
+            padding: const EdgeInsets.fromLTRB(20, 20, 20, 28),
+            decoration: BoxDecoration(
+              color: Theme.of(context).colorScheme.surface,
+              borderRadius: BorderRadius.vertical(top: Radius.circular(25)),
+            ),
+            child: SafeArea(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: Theme.of(context).colorScheme.primary
+                              .withValues(alpha: 0.1),
+                          shape: BoxShape.circle,
+                        ),
+                        child: Icon(
+                          Icons.location_on_rounded,
+                          color: Theme.of(context).colorScheme.primary,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      const Expanded(
+                        child: Text(
+                          'Your Route',
+                          style: TextStyle(
+                            fontSize: 21,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: () => Navigator.pop(sheetContext),
+                        icon: const Icon(Icons.close),
+                      ),
+                    ],
+                  ),
+
+                  const SizedBox(height: 18),
+
+                  Text(
+                    property.name,
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+
+                  const SizedBox(height: 6),
+
+                  Text(
+                    '${property.location}, ${property.subcounty}, ${property.county}',
+                    style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant, fontSize: 14),
+                  ),
+
+                  const SizedBox(height: 18),
+
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: Column(
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(Icons.my_location_rounded),
+                            const SizedBox(width: 12),
+                            const Expanded(
+                              child: Text(
+                                'Your current location',
+                                style: TextStyle(fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                            const Icon(Icons.arrow_forward_rounded, size: 20),
+                            const SizedBox(width: 8),
+                            const Icon(Icons.home_rounded),
+                          ],
+                        ),
+
+                        const SizedBox(height: 14),
+
+                        Row(
+                          children: [
+                            const Icon(Icons.straighten_rounded),
+                            const SizedBox(width: 12),
+                            Text(
+                              'Approx. distance',
+                              style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
+                            ),
+                            const Spacer(),
+                            Text(
+                              distanceText,
+                              style: const TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+
+                  const SizedBox(height: 10),
+
+                  Text('Google Maps will calculate the actual road route, '
+                    'driving distance and travel time from your current '
+                    'location to this apartment.',
+                    style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant, fontSize: 13),
+                  ),
+
+                  const SizedBox(height: 18),
+
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      onPressed: () async {
+                        final mapsUrl = Uri.parse(
+                          'https://www.google.com/maps/dir/?api=1'
+                          '&origin=${position.latitude},${position.longitude}'
+                          '&destination=$latitude,$longitude'
+                          '&travelmode=driving',
+                        );
+
+                        final launched = await launchUrl(
+                          mapsUrl,
+                          mode: LaunchMode.externalApplication,
+                        );
+
+                        if (!launched && sheetContext.mounted) {
+                          ScaffoldMessenger.of(sheetContext).showSnackBar(
+                            const SnackBar(
+                              content: Text('Could not open Google Maps.'),
+                              behavior: SnackBarBehavior.floating,
+                            ),
+                          );
+                        }
+                      },
+                      icon: const Icon(Icons.directions_rounded),
+                      label: const Text(
+                        'SHOW ROUTE TO APARTMENT',
+                        style: TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                      style: FilledButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(vertical: 16),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      );
+    } catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Could not determine your location: $e'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
+
+  void _showBookingDialog() {
+    final property = widget.property;
+
+    final nameController = TextEditingController();
+    final emailController = TextEditingController();
+    final phoneController = TextEditingController();
+    final messageController = TextEditingController();
+
+    final availableUnits = OpenNestStore.apartments
+        .where(
+          (unit) =>
+              unit.propertyId == property.id &&
+              unit.status.toLowerCase() == 'vacant',
+        )
+        .toList();
+
+    String? selectedUnit = availableUnits.isNotEmpty
+        ? availableUnits.first.number
+        : null;
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) {
+        return StatefulBuilder(
+          builder: (context, setModalState) {
+            return Padding(
+              padding: EdgeInsets.only(
+                bottom: MediaQuery.of(context).viewInsets.bottom,
+              ),
+              child: Container(
+                constraints: const BoxConstraints(maxHeight: 720),
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.surface,
+                  borderRadius: BorderRadius.vertical(top: Radius.circular(25)),
+                ),
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(20, 22, 20, 25),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Expanded(
+                            child: Text(
+                              'Book Now',
+                              style: TextStyle(
+                                fontSize: 24,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            onPressed: () => Navigator.pop(sheetContext),
+                            icon: const Icon(Icons.close),
+                          ),
+                        ],
+                      ),
+
+                      Text(
+                        property.name,
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                          fontSize: 14,
+                        ),
+                      ),
+
+                      const SizedBox(height: 20),
+
+                      TextField(
+                        controller: nameController,
+                        textCapitalization: TextCapitalization.words,
+                        decoration: const InputDecoration(
+                          labelText: 'Full Name',
+                          prefixIcon: Icon(Icons.person_outline),
+                        ),
+                      ),
+
+                      const SizedBox(height: 12),
+
+                      TextField(
+                        controller: emailController,
+                        keyboardType: TextInputType.emailAddress,
+                        decoration: const InputDecoration(
+                          labelText: 'Email Address',
+                          prefixIcon: Icon(Icons.email_outlined),
+                        ),
+                      ),
+
+                      const SizedBox(height: 12),
+
+                      TextField(
+                        controller: phoneController,
+                        keyboardType: TextInputType.phone,
+                        decoration: const InputDecoration(
+                          labelText: 'Phone Number',
+                          prefixIcon: Icon(Icons.phone_outlined),
+                        ),
+                      ),
+
+                      const SizedBox(height: 12),
+
+                      if (availableUnits.isNotEmpty)
+                        DropdownButtonFormField<String>(
+                          initialValue: selectedUnit,
+                          decoration: const InputDecoration(
+                            labelText: 'Preferred Unit',
+                            prefixIcon: Icon(Icons.home_outlined),
+                          ),
+                          items: availableUnits.map((unit) {
+                            return DropdownMenuItem<String>(
+                              value: unit.number,
+                              child: Text(
+                                '${unit.number} • ${unit.type} • ${unit.rent}',
+                              ),
+                            );
+                          }).toList(),
+                          onChanged: (value) {
+                            setModalState(() {
+                              selectedUnit = value;
+                            });
+                          },
+                        ),
+
+                      const SizedBox(height: 12),
+
+                      TextField(
+                        controller: messageController,
+                        maxLines: 3,
+                        decoration: const InputDecoration(
+                          labelText: 'Message (optional)',
+                          alignLabelWithHint: true,
+                          prefixIcon: Icon(Icons.message_outlined),
+                        ),
+                      ),
+
+                      const SizedBox(height: 20),
+
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton.icon(
+                          onPressed: _bookingSubmitting
+                              ? null
+                              : () async {
+                                  if (nameController.text.trim().isEmpty ||
+                                      emailController.text.trim().isEmpty ||
+                                      phoneController.text.trim().isEmpty) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(
+                                        content: Text(
+                                          'Please enter your name, email and phone number.',
+                                        ),
+                                      ),
+                                    );
+                                    return;
+                                  }
+
+                                  if (selectedUnit == null ||
+                                      selectedUnit!.trim().isEmpty) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(
+                                        content: Text(
+                                          'Please select a vacant unit.',
+                                        ),
+                                      ),
+                                    );
+                                    return;
+                                  }
+
+                                  final selectedApartment = availableUnits
+                                      .firstWhere(
+                                        (unit) => unit.number == selectedUnit,
+                                        orElse: () => availableUnits.first,
+                                      );
+
+                                  try {
+                                    setState(() {
+                                      _bookingSubmitting = true;
+                                    });
+
+                                    final bookingService = BookingService();
+
+                                    debugPrint(
+                                      'BOOKING UI: submitting booking request...',
+                                    );
+
+                                    await bookingService.createBooking(
+                                      propertyId: property.id,
+                                      unitId: selectedApartment.id,
+                                      fullName: nameController.text,
+                                      email: emailController.text,
+                                      phone: phoneController.text,
+                                      message: messageController.text,
+                                    );
+
+                                    if (!context.mounted) return;
+
+                                    Navigator.pop(sheetContext);
+
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(
+                                        content: Text(
+                                          'Your booking request has been successfully submitted. '
+                                          'You will receive a notification via email once the landlord responds.',
+                                        ),
+                                        behavior: SnackBarBehavior.floating,
+                                      ),
+                                    );
+                                  } catch (e, stackTrace) {
+                                    debugPrint('BOOKING UI ERROR: $e');
+                                    debugPrint('BOOKING UI STACK: $stackTrace');
+
+                                    if (context.mounted) {
+                                      setState(() {
+                                        _bookingSubmitting = false;
+                                      });
+                                    }
+
+                                    if (!context.mounted) return;
+
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text(
+                                          'Failed to submit booking request: $e',
+                                        ),
+                                        behavior: SnackBarBehavior.floating,
+                                      ),
+                                    );
+                                  }
+                                },
+                          icon: const Icon(Icons.send_rounded),
+                          label: const Text(
+                            'SUBMIT BOOKING REQUEST',
+                            style: TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                          style: FilledButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(vertical: 16),
+                          ),
+                        ),
+                      ),
+
+                      const SizedBox(height: 8),
+
+                      Center(
+                        child: Text(
+                          'The landlord will review your booking request.',
+                          style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant, fontSize: 12),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+}
+
+class ManageApartmentsPage extends StatefulWidget {
+  const ManageApartmentsPage({super.key});
+
+  @override
+  State<ManageApartmentsPage> createState() => _ManageApartmentsPageState();
+}
+
+class _ManageApartmentsPageState extends State<ManageApartmentsPage> {
+  String _searchQuery = '';
+
+  List<Property> get _properties => OpenNestStore.ownerProperties;
+
+  List<Apartment> _unitsForProperty(String propertyId) {
+    return OpenNestStore.ownerApartments
+        .where((unit) => unit.propertyId == propertyId)
+        .toList();
+  }
+
+  void _refresh() {
+    setState(() {});
+  }
+
+  void _openProperty(Property property) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => ManagePropertyPage(property: property)),
+    ).then((_) => _refresh());
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final query = _searchQuery.trim().toLowerCase();
+
+    final properties = _properties.where((property) {
+      if (query.isEmpty) {
+        return true;
+      }
+
+      return property.name.toLowerCase().contains(query) ||
+          property.location.toLowerCase().contains(query) ||
+          property.address.toLowerCase().contains(query);
+    }).toList();
+
+    final totalUnits = OpenNestStore.ownerApartments.length;
+    final vacantUnits = OpenNestStore.ownerApartments
+        .where((unit) => unit.status == 'Vacant')
+        .length;
+    final occupiedUnits = OpenNestStore.ownerApartments
+        .where((unit) => unit.status == 'Occupied')
+        .length;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text(
+          'Manage Apartments',
+          style: TextStyle(fontWeight: FontWeight.bold),
+        ),
+      ),
+      body: RefreshIndicator(
+        onRefresh: () async => _refresh(),
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            TextField(
+              onChanged: (value) {
+                setState(() {
+                  _searchQuery = value;
+                });
+              },
+              decoration: InputDecoration(
+                hintText: 'Search apartments...',
+                prefixIcon: const Icon(Icons.search),
+                suffixIcon: _searchQuery.isEmpty
+                    ? null
+                    : IconButton(
+                        icon: const Icon(Icons.clear),
+                        onPressed: () {
+                          setState(() {
+                            _searchQuery = '';
+                          });
+                        },
+                      ),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+              ),
+            ),
+
+            const SizedBox(height: 16),
+
+            Row(
+              children: [
+                Expanded(
+                  child: _summaryCard(
+                    'Properties',
+                    _properties.length.toString(),
+                    Icons.apartment_outlined,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _summaryCard(
+                    'Units',
+                    totalUnits.toString(),
+                    Icons.home_outlined,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _summaryCard(
+                    'Vacant',
+                    vacantUnits.toString(),
+                    Icons.check_circle_outline,
+                  ),
+                ),
+              ],
+            ),
+
+            const SizedBox(height: 8),
+
+            Card(
+              elevation: 0,
+              child: ListTile(
+                leading: const Icon(Icons.people_outline),
+                title: const Text('Occupied Units'),
+                trailing: Text(
+                  occupiedUnits.toString(),
+                  style: const TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ),
+
+            const SizedBox(height: 20),
+
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text(
+                  'Your Properties',
+                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+                ),
+                FilledButton.icon(
+                  onPressed: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const AddPropertyPage(),
+                      ),
+                    ).then((_) async {
+                      await OpenNestStore.loadOwnerPropertiesFromSupabase();
+                      if (mounted) {
+                        setState(() {});
+                      }
+                    });
+                  },
+                  icon: const Icon(Icons.add),
+                  label: const Text('Add'),
+                ),
+              ],
+            ),
+
+            const SizedBox(height: 12),
+
+            if (properties.isEmpty)
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    children: [
+                      Icon(
+                        Icons.apartment_outlined,
+                        size: 55,
+                        color: Colors.grey.shade400,
+                      ),
+                      const SizedBox(height: 12),
+                      const Text(
+                        'No apartments found',
+                        style: TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      const Text(
+                        'Register a property to start managing apartments.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: Colors.grey),
+                      ),
+                    ],
+                  ),
+                ),
+              )
+            else
+              ...properties.map(_propertyCard),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _summaryCard(String title, String value, IconData icon) {
+    return Card(
+      elevation: 0,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 14),
+        child: Column(
+          children: [
+            Icon(icon),
+            const SizedBox(height: 6),
+            Text(
+              value,
+              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              title,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 11, color: Colors.grey),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _propertyCard(Property property) {
+    final units = _unitsForProperty(property.id);
+    final vacant = units.where((unit) => unit.status == 'Vacant').length;
+    final occupied = units.where((unit) => unit.status == 'Occupied').length;
+
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => _openProperty(property),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 52,
+                    height: 52,
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).colorScheme.primary
+                          .withValues(alpha: 0.10),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: const Icon(Icons.apartment_outlined),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          property.name,
+                          style: const TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        if (property.location.trim().isNotEmpty)
+                          Text(
+                            property.location,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(color: Colors.grey),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const Icon(Icons.chevron_right),
+                ],
+              ),
+
+              const SizedBox(height: 14),
+
+              Row(
+                children: [
+                  _statusChip('${units.length} units', Icons.home_outlined),
+                  const SizedBox(width: 8),
+                  _statusChip('$vacant vacant', Icons.check_circle_outline),
+                  const SizedBox(width: 8),
+                  _statusChip('$occupied occupied', Icons.person_outline),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _statusChip(String text, IconData icon) {
+    return Expanded(
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 8),
+        decoration: BoxDecoration(
+          color: Theme.of(context).colorScheme.surfaceContainerHighest
+              .withValues(alpha: 0.55),
+          borderRadius: BorderRadius.circular(9),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(icon, size: 14),
+            const SizedBox(width: 4),
+            Flexible(
+              child: Text(
+                text,
+                textAlign: TextAlign.center,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 11),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class ManagePropertyPage extends StatefulWidget {
+  final Property property;
+
+  const ManagePropertyPage({super.key, required this.property});
+
+  @override
+  State<ManagePropertyPage> createState() => _ManagePropertyPageState();
+}
+
+class _ManagePropertyPageState extends State<ManagePropertyPage> {
+  List<Apartment> get _units => OpenNestStore.ownerApartments
+      .where((unit) => unit.propertyId == widget.property.id)
+      .toList();
+
+  @override
+  Widget build(BuildContext context) {
+    final property = widget.property;
+    final units = _units;
+
+    final vacant = units.where((unit) => unit.status == 'Vacant').length;
+    final occupied = units.where((unit) => unit.status == 'Occupied').length;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(
+          property.name,
+          style: const TextStyle(fontWeight: FontWeight.bold),
+        ),
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Card(
+            elevation: 0,
+            child: Padding(
+              padding: const EdgeInsets.all(18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    property.name,
+                    style: const TextStyle(
+                      fontSize: 22,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  if (property.location.trim().isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      property.location,
+                      style: const TextStyle(color: Colors.grey),
+                    ),
+                  ],
+                  if (property.address.trim().isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      property.address,
+                      style: const TextStyle(color: Colors.grey),
+                    ),
+                  ],
+                  if (property.description.trim().isNotEmpty) ...[
+                    const SizedBox(height: 14),
+                    Text(
+                      property.description,
+                      style: const TextStyle(height: 1.4),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+
+          const SizedBox(height: 16),
+
+          Row(
+            children: [
+              Expanded(
+                child: _metric(
+                  'Total',
+                  units.length.toString(),
+                  Icons.home_outlined,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _metric(
+                  'Vacant',
+                  vacant.toString(),
+                  Icons.check_circle_outline,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _metric(
+                  'Occupied',
+                  occupied.toString(),
+                  Icons.person_outline,
+                ),
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 22),
+
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text(
+                'Units',
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+              ),
+              FilledButton.icon(
+                onPressed: () async {
+                  await Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) =>
+                          OwnerUnitsManagementPage(property: widget.property),
+                    ),
+                  );
+
+                  if (mounted) {
+                    setState(() {});
+                  }
+                },
+                icon: const Icon(Icons.add),
+                label: const Text('Add Unit'),
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 12),
+
+          if (units.isEmpty)
+            const Card(
+              child: Padding(
+                padding: EdgeInsets.all(22),
+                child: Text(
+                  'No units have been added to this property yet.',
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            )
+          else
+            ...units.map(_unitTile),
+        ],
+      ),
+    );
+  }
+
+  Widget _metric(String title, String value, IconData icon) {
+    return Card(
+      elevation: 0,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 14),
+        child: Column(
+          children: [
+            Icon(icon),
+            const SizedBox(height: 5),
+            Text(
+              value,
+              style: const TextStyle(fontSize: 19, fontWeight: FontWeight.bold),
+            ),
+            Text(
+              title,
+              style: const TextStyle(fontSize: 11, color: Colors.grey),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _unitTile(Apartment unit) {
+    final available = unit.status == 'Vacant';
+
+    return Card(
+      elevation: 0,
+      margin: const EdgeInsets.only(bottom: 10),
+      child: ListTile(
+        onTap: () async {
+          await Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => OwnerEditUnitPage(unit: unit)),
+          );
+
+          if (mounted) {
+            setState(() {});
+          }
+        },
+        leading: CircleAvatar(
+          child: Text(
+            unit.number.length > 3
+                ? unit.number.substring(unit.number.length - 3)
+                : unit.number,
+            style: const TextStyle(fontSize: 11),
+          ),
+        ),
+        title: Text(
+          unit.number,
+          style: const TextStyle(fontWeight: FontWeight.bold),
+        ),
+        subtitle: Text('${unit.type} • ${unit.rent}'),
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(available ? Icons.check_circle_outline : Icons.person_outline),
+            const SizedBox(width: 5),
+            const Icon(Icons.chevron_right),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class ApartmentsPage extends StatefulWidget {
+  const ApartmentsPage({super.key});
+
+  @override
+  State<ApartmentsPage> createState() => _ApartmentsPageState();
+}
+
+class _ApartmentsPageState extends State<ApartmentsPage> {
+  String searchQuery = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _loadMarketplace();
+  }
+
+  Future<void> _loadMarketplace() async {
+    if (mounted) {}
+
+    try {
+      await OpenNestStore.loadMarketplaceDataFromSupabase();
+
+      if (!mounted) return;
+
+      debugPrint(
+        'APARTMENTS PAGE: marketplace loaded: '
+        '${OpenNestStore.properties.length} properties, '
+        '${OpenNestStore.apartments.length} units.',
+      );
+
+      setState(() {});
+    } catch (e) {
+      debugPrint('APARTMENTS PAGE LOAD ERROR: $e');
+
+      if (!mounted) return;
+    }
+  }
+
+  String? selectedCounty;
+  String? selectedSubcounty;
+  String? selectedHouseType;
+
+  double? minimumRent;
+  double? maximumRent;
+
+  List<Property> get properties => OpenNestStore.properties;
+
+  List<Apartment> get apartments => OpenNestStore.apartments;
+
+  List<Apartment> unitsForProperty(String propertyId) {
+    return apartments.where((unit) => unit.propertyId == propertyId).toList();
+  }
+
+  Property? propertyById(String propertyId) {
+    for (final property in properties) {
+      if (property.id == propertyId) {
+        return property;
+      }
+    }
+
+    return null;
+  }
+
+  List<String> propertyImages(String propertyId) {
+    final property = propertyById(propertyId);
+
+    if (property == null) {
+      return [];
+    }
+
+    return property.imagePaths.toSet().toList();
+  }
+
+  String propertyLocation(Property property) {
+    final parts = <String>[];
+
+    if (property.location.trim().isNotEmpty) {
+      parts.add(property.location.trim());
+    }
+
+    if (property.subcounty.trim().isNotEmpty &&
+        !parts.contains(property.subcounty.trim())) {
+      parts.add(property.subcounty.trim());
+    }
+
+    if (property.county.trim().isNotEmpty &&
+        !parts.contains(property.county.trim())) {
+      parts.add(property.county.trim());
+    }
+
+    if (parts.isEmpty && property.address.trim().isNotEmpty) {
+      return property.address.trim();
+    }
+
+    return parts.isEmpty ? 'Location not provided' : parts.join(', ');
+  }
+
+  String propertyDescription(Property property) {
+    if (property.description.trim().isEmpty) {
+      return 'Comfortable living spaces with convenient access to the surrounding area.';
+    }
+
+    return property.description.trim();
+  }
+
+  List<String> get availableCounties {
+    final values = properties
+        .map((property) => property.county.trim())
+        .where((value) => value.isNotEmpty)
+        .toSet()
+        .toList();
+
+    values.sort();
+    return values;
+  }
+
+  List<String> get availableSubcounties {
+    final values = properties
+        .where(
+          (property) =>
+              selectedCounty == null ||
+              selectedCounty!.isEmpty ||
+              property.county.trim().toLowerCase() ==
+                  selectedCounty!.trim().toLowerCase(),
+        )
+        .map((property) => property.subcounty.trim())
+        .where((value) => value.isNotEmpty)
+        .toSet()
+        .toList();
+
+    values.sort();
+    return values;
+  }
+
+  List<String> get availableHouseTypes {
+    final values = <String>{};
+
+    for (final unit in apartments) {
+      if (unit.type.trim().isNotEmpty) {
+        values.add(unit.type.trim());
+      }
+    }
+
+    return values.toList()..sort();
+  }
+
+  double _rentValue(String value) {
+    final cleaned = value.replaceAll(RegExp(r'[^0-9.]'), '');
+    return double.tryParse(cleaned) ?? 0;
+  }
+
+  bool _propertyMatches(Property property) {
+    final query = searchQuery.trim().toLowerCase();
+
+    if (query.isNotEmpty) {
+      final searchable = [
+        property.name,
+        property.location,
+        property.address,
+        property.county,
+        property.subcounty,
+        property.description,
+      ].join(' ').toLowerCase();
+
+      if (!searchable.contains(query)) {
+        return false;
+      }
+    }
+
+    if (selectedCounty != null &&
+        selectedCounty!.isNotEmpty &&
+        property.county.trim().toLowerCase() !=
+            selectedCounty!.trim().toLowerCase()) {
+      return false;
+    }
+
+    if (selectedSubcounty != null &&
+        selectedSubcounty!.isNotEmpty &&
+        property.subcounty.trim().toLowerCase() !=
+            selectedSubcounty!.trim().toLowerCase()) {
+      return false;
+    }
+
+    final units = unitsForProperty(property.id);
+
+    if (selectedHouseType != null && selectedHouseType!.isNotEmpty) {
+      final matchingType = units.any(
+        (unit) =>
+            unit.type.trim().toLowerCase() ==
+            selectedHouseType!.trim().toLowerCase(),
+      );
+
+      if (!matchingType) {
+        return false;
+      }
+    }
+
+    if (minimumRent != null || maximumRent != null) {
+      final hasMatchingRent = units.any((unit) {
+        final rent = _rentValue(unit.rent);
+
+        if (minimumRent != null && rent < minimumRent!) {
+          return false;
+        }
+
+        if (maximumRent != null && rent > maximumRent!) {
+          return false;
+        }
+
+        return true;
+      });
+
+      if (!hasMatchingRent) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  List<Property> get filteredProperties {
+    return properties.where(_propertyMatches).toList();
+  }
+
+  int availableUnits(Property property) {
+    return unitsForProperty(property.id)
+        .where((unit) => unit.status.toLowerCase() == 'vacant')
+        .length;
+  }
+
+  void _clearFilters() {
+    setState(() {
+      selectedCounty = null;
+      selectedSubcounty = null;
+      selectedHouseType = null;
+      minimumRent = null;
+      maximumRent = null;
+    });
+  }
+
+  bool get hasFilters {
+    return selectedCounty != null ||
+        selectedSubcounty != null ||
+        selectedHouseType != null ||
+        minimumRent != null ||
+        maximumRent != null;
+  }
+
+  Future<void> _openFilters() async {
+    String? tempCounty = selectedCounty;
+    String? tempSubcounty = selectedSubcounty;
+    String? tempHouseType = selectedHouseType;
+
+    final minController = TextEditingController(
+      text: minimumRent?.toStringAsFixed(0) ?? '',
+    );
+
+    final maxController = TextEditingController(
+      text: maximumRent?.toStringAsFixed(0) ?? '',
+    );
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) {
+        return StatefulBuilder(
+          builder: (context, setSheetState) {
+            final subcounties =
+                properties
+                    .where(
+                      (property) =>
+                          tempCounty == null ||
+                          tempCounty!.isEmpty ||
+                          property.county.trim().toLowerCase() ==
+                              tempCounty!.trim().toLowerCase(),
+                    )
+                    .map((property) => property.subcounty.trim())
+                    .where((value) => value.isNotEmpty)
+                    .toSet()
+                    .toList()
+                  ..sort();
+
+            return Padding(
+              padding: EdgeInsets.only(
+                bottom: MediaQuery.of(context).viewInsets.bottom,
+              ),
+              child: Container(
+                constraints: const BoxConstraints(maxHeight: 720),
+                decoration: BoxDecoration(
+                  color: Theme.of(context).scaffoldBackgroundColor,
+                  borderRadius: const BorderRadius.vertical(
+                    top: Radius.circular(28),
+                  ),
+                ),
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(20, 18, 20, 28),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Center(
+                        child: Container(
+                          width: 42,
+                          height: 4,
+                          decoration: BoxDecoration(
+                            color: Colors.grey.shade400,
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                        ),
+                      ),
+
+                      const SizedBox(height: 22),
+
+                      Row(
+                        children: [
+                          const Expanded(
+                            child: Text(
+                              'Filter Apartments',
+                              style: TextStyle(
+                                fontSize: 23,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                          if (hasFilters)
+                            TextButton(
+                              onPressed: () {
+                                setSheetState(() {
+                                  tempCounty = null;
+                                  tempSubcounty = null;
+                                  tempHouseType = null;
+                                  minController.clear();
+                                  maxController.clear();
+                                });
+                              },
+                              child: const Text('Reset'),
+                            ),
+                        ],
+                      ),
+
+                      const SizedBox(height: 20),
+
+                      DropdownButtonFormField<String>(
+                        initialValue: tempCounty,
+                        decoration: const InputDecoration(
+                          labelText: 'County',
+                          prefixIcon: Icon(Icons.location_city_outlined),
+                          border: OutlineInputBorder(),
+                        ),
+                        items: availableCounties
+                            .map(
+                              (county) => DropdownMenuItem<String>(
+                                value: county,
+                                child: Text(county),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: (value) {
+                          setSheetState(() {
+                            tempCounty = value;
+                            tempSubcounty = null;
+                          });
+                        },
+                      ),
+
+                      const SizedBox(height: 14),
+
+                      DropdownButtonFormField<String>(
+                        initialValue: tempSubcounty,
+                        decoration: const InputDecoration(
+                          labelText: 'Subcounty / Area',
+                          prefixIcon: Icon(Icons.map_outlined),
+                          border: OutlineInputBorder(),
+                        ),
+                        items: subcounties
+                            .map(
+                              (area) => DropdownMenuItem(
+                                value: area,
+                                child: Text(area),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: (value) {
+                          setSheetState(() {
+                            tempSubcounty = value;
+                          });
+                        },
+                      ),
+
+                      const SizedBox(height: 14),
+
+                      DropdownButtonFormField<String>(
+                        initialValue: tempHouseType,
+                        decoration: const InputDecoration(
+                          labelText: 'House Type',
+                          prefixIcon: Icon(Icons.home_work_outlined),
+                          border: OutlineInputBorder(),
+                        ),
+                        items: availableHouseTypes
+                            .map(
+                              (type) => DropdownMenuItem(
+                                value: type,
+                                child: Text(type),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: (value) {
+                          setSheetState(() {
+                            tempHouseType = value;
+                          });
+                        },
+                      ),
+
+                      const SizedBox(height: 14),
+
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: minController,
+                              keyboardType: TextInputType.number,
+                              decoration: const InputDecoration(
+                                labelText: 'Min rent',
+                                prefixText: 'KSh ',
+                                border: OutlineInputBorder(),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: TextField(
+                              controller: maxController,
+                              keyboardType: TextInputType.number,
+                              decoration: const InputDecoration(
+                                labelText: 'Max rent',
+                                prefixText: 'KSh ',
+                                border: OutlineInputBorder(),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+
+                      const SizedBox(height: 22),
+
+                      SizedBox(
+                        width: double.infinity,
+                        height: 52,
+                        child: FilledButton.icon(
+                          onPressed: () {
+                            final min = double.tryParse(
+                              minController.text.trim(),
+                            );
+
+                            final max = double.tryParse(
+                              maxController.text.trim(),
+                            );
+
+                            setState(() {
+                              selectedCounty = tempCounty;
+                              selectedSubcounty = tempSubcounty;
+                              selectedHouseType = tempHouseType;
+                              minimumRent = min;
+                              maximumRent = max;
+                            });
+
+                            Navigator.pop(sheetContext);
+                          },
+                          icon: const Icon(Icons.check_rounded),
+                          label: const Text(
+                            'APPLY FILTERS',
+                            style: TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+
+    minController.dispose();
+    maxController.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final results = filteredProperties;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text(
+          'Find an Apartment',
+          style: TextStyle(fontWeight: FontWeight.bold),
+        ),
+      ),
+      body: CustomScrollView(
+        slivers: [
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Find your next home',
+                    style: TextStyle(
+                      fontSize: 25,
+                      fontWeight: FontWeight.w800,
+                      color: Color(0xFF0B3D2E),
+                    ),
+                  ),
+                  const SizedBox(height: 5),
+                  Text(
+                    'Search apartments and connect with landlords.',
+                    style: TextStyle(color: Colors.grey.shade600, fontSize: 13),
+                  ),
+                  const SizedBox(height: 16),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          onChanged: (value) => setState(() => searchQuery = value),
+                          decoration: InputDecoration(
+                            hintText: 'Search apartments or locations',
+                            prefixIcon: const Icon(Icons.search_rounded),
+                            suffixIcon: searchQuery.isEmpty
+                                ? null
+                                : IconButton(
+                                    icon: const Icon(Icons.close_rounded),
+                                    onPressed: () => setState(() => searchQuery = ''),
+                                  ),
+                            filled: true,
+                            fillColor: Colors.white,
+                            contentPadding: const EdgeInsets.symmetric(vertical: 13),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(15),
+                              borderSide: BorderSide(color: Colors.grey.shade300),
+                            ),
+                            enabledBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(15),
+                              borderSide: BorderSide(color: Colors.grey.shade300),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 9),
+                      Material(
+                        color: const Color(0xFF0B3D2E),
+                        borderRadius: BorderRadius.circular(14),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(14),
+                          onTap: _openFilters,
+                          child: SizedBox(
+                            width: 50,
+                            height: 52,
+                            child: Stack(
+                              alignment: Alignment.center,
+                              children: [
+                                const Icon(Icons.tune_rounded, color: Colors.white),
+                                if (hasFilters)
+                                  Positioned(
+                                    right: 9,
+                                    top: 8,
+                                    child: Container(
+                                      width: 8,
+                                      height: 8,
+                                      decoration: const BoxDecoration(
+                                        color: Colors.orange,
+                                        shape: BoxShape.circle,
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (hasFilters) ...[
+                    const SizedBox(height: 9),
+                    SizedBox(
+                      height: 38,
+                      child: ListView(
+                        scrollDirection: Axis.horizontal,
+                        children: [
+                          if (selectedCounty != null)
+                            _filterChip(Icons.location_city_outlined, selectedCounty!),
+                          if (selectedSubcounty != null)
+                            _filterChip(Icons.map_outlined, selectedSubcounty!),
+                          if (selectedHouseType != null)
+                            _filterChip(Icons.home_work_outlined, selectedHouseType!),
+                          if (minimumRent != null || maximumRent != null)
+                            _filterChip(Icons.payments_outlined, _rentFilterLabel()),
+                          ActionChip(
+                            label: const Text('Clear'),
+                            avatar: const Icon(Icons.close, size: 16),
+                            onPressed: _clearFilters,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      Text(
+                        '${results.length} properties found',
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      const Spacer(),
+                      if (hasFilters)
+                        TextButton(
+                          onPressed: _clearFilters,
+                          child: const Text('Clear filters'),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (results.isEmpty)
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: _emptyState(),
+            )
+          else
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(14, 2, 14, 24),
+              sliver: SliverLayoutBuilder(
+                builder: (context, constraints) {
+                  final width = constraints.crossAxisExtent;
+                  final columns = width < 600 ? 2 : width < 1000 ? 3 : 4;
+                  return SliverGrid(
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: columns,
+                      crossAxisSpacing: 10,
+                      mainAxisSpacing: 10,
+                      childAspectRatio: width < 600 ? 0.57 : 0.72,
+                    ),
+                    delegate: SliverChildBuilderDelegate(
+                      (context, index) => _propertyCard(results[index]),
+                      childCount: results.length,
+                    ),
+                  );
+                },
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  String _rentFilterLabel() {
+    if (minimumRent != null && maximumRent != null) {
+      return 'KSh ${minimumRent!.toStringAsFixed(0)} - ${maximumRent!.toStringAsFixed(0)}';
+    }
+
+    if (minimumRent != null) {
+      return 'From KSh ${minimumRent!.toStringAsFixed(0)}';
+    }
+
+    return 'Up to KSh ${maximumRent!.toStringAsFixed(0)}';
+  }
+
+  Widget _filterChip(IconData icon, String label) {
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: Chip(avatar: Icon(icon, size: 16), label: Text(label)),
+    );
+  }
+
+  Widget _propertyCard(Property property) {
+    final units = unitsForProperty(property.id);
+    final available = availableUnits(property);
+    final images = propertyImages(property.id);
+    final primary = Theme.of(context).colorScheme.primary;
+
+    return Card(
+      elevation: 2,
+      margin: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      color: Colors.white,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: primary.withValues(alpha: 0.10)),
+      ),
+      child: InkWell(
+        onTap: () => _showPropertyDetails(property),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SizedBox(
+              height: 112,
+              child: _propertyImage(property, images),
+            ),
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(9, 9, 9, 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      property.name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Color(0xFF17211D),
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    Row(
+                      children: [
+                        const Icon(Icons.location_on_outlined,
+                            size: 13, color: Colors.black54),
+                        const SizedBox(width: 3),
+                        Expanded(
+                          child: Text(
+                            propertyLocation(property),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 10,
+                              color: Colors.black54,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 7),
+                    Wrap(
+                      spacing: 4,
+                      runSpacing: 4,
+                      children: [
+                        _compactPropertyTag(
+                          Icons.apartment_outlined,
+                          '${units.length} units',
+                          primary,
+                        ),
+                        _compactPropertyTag(
+                          Icons.check_circle_outline,
+                          '$available vacant',
+                          Colors.green.shade700,
+                        ),
+                      ],
+                    ),
+                    const Spacer(),
+                    SizedBox(
+                      width: double.infinity,
+                      height: 34,
+                      child: FilledButton(
+                        onPressed: () => _showPropertyDetails(property),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: primary,
+                          padding: EdgeInsets.zero,
+                          visualDensity: VisualDensity.compact,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(9),
+                          ),
+                        ),
+                        child: const Text(
+                          'VIEW APARTMENT',
+                          style: TextStyle(
+                            fontSize: 9,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _compactPropertyTag(IconData icon, String label, Color color) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.09),
+        borderRadius: BorderRadius.circular(7),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 11, color: color),
+          const SizedBox(width: 3),
+          Text(
+            label,
+            style: TextStyle(
+              color: color,
+              fontSize: 9,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _propertyImage(Property property, List<String> images) {
+    if (images.isEmpty) {
+      return _propertyPlaceholder();
+    }
+
+    return _PropertyImageCarousel(
+      images: images,
+      placeholder: _propertyPlaceholder(),
+    );
+  }
+
+  Widget _propertyPlaceholder() {
+    return SizedBox(
+      height: 118,
+      width: 105,
+      child: Container(
+        color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.10),
+        child: Center(
+          child: Icon(
+            Icons.apartment_rounded,
+            size: 70,
+            color: Theme.of(context).colorScheme.primary,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _emptyState() {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(30),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.search_off_rounded,
+              size: 64,
+              color: Colors.grey.shade400,
+            ),
+            const SizedBox(height: 15),
+            const Text(
+              'No apartments found',
+              style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 7),
+            const Text(
+              'Try another location, house type or rent range.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Colors.black54, height: 1.4),
+            ),
+            const SizedBox(height: 18),
+            if (hasFilters)
+              OutlinedButton.icon(
+                onPressed: _clearFilters,
+                icon: const Icon(Icons.refresh_rounded),
+                label: const Text('Clear Filters'),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showPropertyDetails(Property property) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => PublicPropertyDetailsPage(property: property),
+      ),
+    );
+  }
+}
+
+// ============================================================
+// PAYMENTS PAGE
+// ============================================================
+
+// ============================================================
+// OWNER PAYMENTS PAGE
+// ============================================================
+
+class OwnerPaymentsPage extends StatefulWidget {
+  const OwnerPaymentsPage({super.key});
+
+  @override
+  State<OwnerPaymentsPage> createState() => _OwnerPaymentsPageState();
+}
+
+class _OwnerPaymentsPageState extends State<OwnerPaymentsPage> {
+  bool _loading = true;
+  String? _error;
+  List<Map<String, dynamic>> _payments = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadPayments();
+  }
+
+  Future<void> _loadPayments() async {
+    if (!mounted) return;
+
+    try {
+      final user = OpenNestStore.supabase.auth.currentUser;
+
+      if (user == null) {
+        debugPrint(
+          'OWNER PAYMENTS: skipped because there is no authenticated user.',
+        );
+        return;
+      }
+
+      final profile = await OpenNestStore.supabase
+          .from('profiles')
+          .select('role')
+          .eq('id', user.id)
+          .maybeSingle();
+
+      final role = profile?['role']?.toString().toLowerCase().trim() ?? '';
+
+      if (role != 'owner') {
+        debugPrint(
+          'OWNER PAYMENTS: skipped because role=$role '
+          '(user=${user.id})',
+        );
+        return;
+      }
+
+      if (!mounted) return;
+
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+
+      debugPrint('OWNER PAYMENTS: owner=${user.id}');
+
+      final propertyResponse = await OpenNestStore.supabase
+          .from('properties')
+          .select('id, name')
+          .eq('owner_id', user.id);
+
+      final properties = List<Map<String, dynamic>>.from(propertyResponse);
+
+      debugPrint('OWNER PAYMENTS: found ${properties.length} owned properties');
+
+      if (properties.isEmpty) {
+        if (!mounted) return;
+
+        setState(() {
+          _payments = [];
+          _loading = false;
+        });
+
+        return;
+      }
+
+      final propertyIds = properties
+          .map((row) => row['id']?.toString())
+          .where((id) => id != null && id.isNotEmpty)
+          .cast<String>()
+          .toList();
+
+      final propertyNames = <String, String>{};
+
+      for (final property in properties) {
+        final id = property['id']?.toString() ?? '';
+        final name = property['name']?.toString() ?? '';
+
+        if (id.isNotEmpty) {
+          propertyNames[id] = name;
+        }
+      }
+
+      final paymentResponse = await OpenNestStore.supabase
+          .from('payments')
+          .select('''
+            id,
+            tenant_id,
+            property_id,
+            unit_id,
+            amount,
+            payment_method,
+            payment_destination,
+            reference,
+            status,
+            payment_date,
+            due_date,
+            created_at
+          ''')
+          .inFilter('property_id', propertyIds)
+          .eq('account_status', 'active')
+          .order('created_at', ascending: false);
+
+      final payments = List<Map<String, dynamic>>.from(paymentResponse);
+
+      for (final payment in payments) {
+        final propertyId = payment['property_id']?.toString() ?? '';
+
+        payment['property_name'] =
+            propertyNames[propertyId] ?? 'Unknown property';
+      }
+
+      if (!mounted) return;
+
+      setState(() {
+        _payments = payments;
+        _loading = false;
+      });
+
+      debugPrint('OWNER PAYMENTS: loaded ${_payments.length} payment(s)');
+    } catch (e) {
+      debugPrint('OWNER PAYMENTS LOAD ERROR: $e');
+
+      if (!mounted) return;
+
+      setState(() {
+        _loading = false;
+        _error = e.toString();
+      });
+    }
+  }
+
+  String _formatAmount(dynamic amount) {
+    final value = double.tryParse(amount?.toString() ?? '');
+
+    if (value == null) {
+      return 'KSh 0.00';
+    }
+
+    return 'KSh ${value.toStringAsFixed(2)}';
+  }
+
+  String _formatDate(dynamic value) {
+    if (value == null) {
+      return 'Date unavailable';
+    }
+
+    final date = DateTime.tryParse(value.toString());
+
+    if (date == null) {
+      return value.toString();
+    }
+
+    return '${date.day.toString().padLeft(2, '0')}/'
+        '${date.month.toString().padLeft(2, '0')}/'
+        '${date.year}';
+  }
+
+  Color _statusColor(String status) {
+    switch (status.toLowerCase()) {
+      case 'completed':
+      case 'paid':
+      case 'success':
+        return Colors.green;
+      case 'pending':
+        return Colors.orange;
+      case 'failed':
+      case 'cancelled':
+        return Colors.red;
+      default:
+        return Colors.grey;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text(
+          'Payments',
+          style: TextStyle(fontWeight: FontWeight.bold),
+        ),
+        actions: [
+          IconButton(
+            tooltip: 'Rent accounting',
+            icon: const Icon(Icons.home_work_outlined),
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const OwnerRentCollectionPage()),
+            ),
+          ),
+          IconButton(
+            tooltip: 'Refresh',
+            icon: const Icon(Icons.refresh),
+            onPressed: _loadPayments,
+          ),
+        ],
+      ),
+      body: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : _error != null
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.error_outline,
+                      size: 55,
+                      color: Colors.red,
+                    ),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Unable to load payments',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(_error!, textAlign: TextAlign.center),
+                    const SizedBox(height: 16),
+                    FilledButton.icon(
+                      onPressed: _loadPayments,
+                      icon: const Icon(Icons.refresh),
+                      label: const Text('Try Again'),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          : _payments.isEmpty
+          ? RefreshIndicator(
+              onRefresh: _loadPayments,
+              child: ListView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                children: const [
+                  SizedBox(height: 180),
+                  Center(
+                    child: Icon(
+                      Icons.payments_outlined,
+                      size: 70,
+                      color: Colors.grey,
+                    ),
+                  ),
+                  SizedBox(height: 16),
+                  Center(
+                    child: Text(
+                      'No payments yet',
+                      style: TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                  SizedBox(height: 8),
+                  Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 30),
+                    child: Text(
+                      'Tenant payments for your properties will appear here.',
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                ],
+              ),
+            )
+          : RefreshIndicator(
+              onRefresh: _loadPayments,
+              child: ListView.builder(
+                padding: const EdgeInsets.all(16),
+                itemCount: _payments.length,
+                itemBuilder: (context, index) {
+                  final payment = _payments[index];
+
+                  final status = payment['status']?.toString() ?? 'unknown';
+
+                  final reference = payment['reference']?.toString() ?? '';
+
+                  final method = payment['payment_method']?.toString() ?? '';
+
+                  final destination =
+                      payment['payment_destination']?.toString() ?? '';
+
+                  final propertyName =
+                      payment['property_name']?.toString() ??
+                      'Unknown property';
+
+                  return Card(
+                    margin: const EdgeInsets.only(bottom: 12),
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              const CircleAvatar(
+                                child: Icon(Icons.payments_outlined),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Text(
+                                  propertyName,
+                                  style: const TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                              Text(
+                                _formatAmount(payment['amount']),
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 16,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+                          Row(
+                            children: [
+                              const Icon(
+                                Icons.calendar_today_outlined,
+                                size: 16,
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                _formatDate(
+                                  payment['payment_date'] ??
+                                      payment['created_at'],
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (method.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            Row(
+                              children: [
+                                const Icon(
+                                  Icons.account_balance_wallet_outlined,
+                                  size: 16,
+                                ),
+                                const SizedBox(width: 6),
+                                Text(method),
+                              ],
+                            ),
+                          ],
+                          if (destination.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            Row(
+                              children: [
+                                const Icon(
+                                  Icons.location_on_outlined,
+                                  size: 16,
+                                ),
+                                const SizedBox(width: 6),
+                                Text(destination),
+                              ],
+                            ),
+                          ],
+                          if (reference.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            Row(
+                              children: [
+                                const Icon(
+                                  Icons.receipt_long_outlined,
+                                  size: 16,
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(child: Text('Reference: $reference')),
+                              ],
+                            ),
+                          ],
+                          const SizedBox(height: 12),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: _statusColor(status)
+                                  .withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                            child: Text(
+                              status.toUpperCase(),
+                              style: TextStyle(
+                                color: _statusColor(status),
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+    );
+  }
+}
+
+class PaymentsPage extends StatefulWidget {
+  final Map<String, dynamic>? tenantProfile;
+
+  const PaymentsPage({super.key, this.tenantProfile});
+
+  @override
+  State<PaymentsPage> createState() => _PaymentsPageState();
+}
+
+class _PaymentsPageState extends State<PaymentsPage> {
+  bool _loading = true;
+  String? _error;
+
+  List<Map<String, dynamic>> _payments = [];
+
+  String get _tenantId {
+    return widget.tenantProfile?['id']?.toString() ?? '';
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _loadPayments();
+  }
+
+  Future<void> _loadPayments() async {
+    if (!mounted) return;
+
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+
+    try {
+      if (_tenantId.isEmpty) {
+        throw Exception('Tenant profile is missing.');
+      }
+
+      final response = await OpenNestStore.supabase
+          .from('payments')
+          .select('''
+            id,
+            tenant_id,
+            property_id,
+            unit_id,
+            amount,
+            payment_method,
+            payment_destination,
+            reference,
+            status,
+            payment_date,
+            due_date,
+            created_at
+          ''')
+          .eq('tenant_id', _tenantId)
+          .order('created_at', ascending: false);
+
+      if (!mounted) return;
+
+      setState(() {
+        _payments = List<Map<String, dynamic>>.from(response);
+        _loading = false;
+      });
+
+      debugPrint(
+        'TENANT PAYMENTS: loaded ${_payments.length} payment(s) '
+        'for tenant $_tenantId',
+      );
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        _loading = false;
+        _error = e.toString();
+      });
+
+      debugPrint('TENANT PAYMENT LOADING ERROR: $e');
+    }
+  }
+
+  int get _paidCount {
+    return _payments.where((p) => p['status'] == 'paid').length;
+  }
+
+  int get _pendingCount {
+    return _payments.where((p) {
+      final status = p['status']?.toString() ?? 'pending';
+      return status == 'pending' || status == 'processing';
+    }).length;
+  }
+
+  int get _failedCount {
+    return _payments.where((p) {
+      return p['status'] == 'failed';
+    }).length;
+  }
+
+  double get _totalPaid {
+    return _payments.where((p) => p['status'] == 'paid').fold<double>(0, (
+      total,
+      payment,
+    ) {
+      return total +
+          (double.tryParse(payment['amount']?.toString() ?? '0') ?? 0);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text(
+          'Payments',
+          style: TextStyle(fontWeight: FontWeight.bold),
+        ),
+        actions: [
+          IconButton(onPressed: _loadPayments, icon: const Icon(Icons.refresh)),
+        ],
+      ),
+      body: _buildBody(),
+    );
+  }
+
+  Widget _buildBody() {
+    if (_loading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+
+    if (_error != null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.cloud_off, size: 56, color: Colors.grey.shade500),
+              const SizedBox(height: 12),
+              const Text(
+                'Could not load payments',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                _error!,
+                textAlign: TextAlign.center,
+                style: TextStyle(color: Colors.grey.shade600, fontSize: 12),
+              ),
+              const SizedBox(height: 16),
+              FilledButton.icon(
+                onPressed: _loadPayments,
+                icon: const Icon(Icons.refresh),
+                label: const Text('Retry'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return RefreshIndicator(
+      onRefresh: _loadPayments,
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
+        children: [
+          Row(
+            children: [
+              _summaryCard('Paid', '$_paidCount', Icons.check_circle),
+              const SizedBox(width: 8),
+              _summaryCard('Pending', '$_pendingCount', Icons.pending),
+              const SizedBox(width: 8),
+              _summaryCard('Failed', '$_failedCount', Icons.error),
+            ],
+          ),
+
+          const SizedBox(height: 16),
+
+          Card(
+            elevation: 0,
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Row(
+                children: [
+                  const CircleAvatar(child: Icon(Icons.account_balance_wallet)),
+                  const SizedBox(width: 12),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Total collected',
+                        style: TextStyle(
+                          color: Colors.grey.shade600,
+                          fontSize: 12,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'KSh ${_totalPaid.toStringAsFixed(2)}',
+                        style: const TextStyle(
+                          fontSize: 22,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+          const SizedBox(height: 20),
+
+          const Text(
+            'Payment Records',
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+          ),
+
+          const SizedBox(height: 10),
+
+          if (_payments.isEmpty)
+            _emptyPayments()
+          else
+            ..._payments.map(_paymentCard),
+        ],
+      ),
+    );
+  }
+
+  Widget _summaryCard(String title, String value, IconData icon) {
+    return Expanded(
+      child: Card(
+        elevation: 0,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 5),
+          child: Column(
+            children: [
+              Icon(icon, size: 22),
+              const SizedBox(height: 6),
+              Text(
+                value,
+                style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              Text(
+                title,
+                style: TextStyle(fontSize: 10, color: Colors.grey.shade600),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _emptyPayments() {
+    return Card(
+      elevation: 0,
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          children: [
+            Icon(
+              Icons.payments_outlined,
+              size: 56,
+              color: Colors.grey.shade400,
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              'No payments yet',
+              style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Payments made by tenants will appear here automatically.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Colors.grey.shade600),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _paymentCard(Map<String, dynamic> payment) {
+    final amount = double.tryParse(payment['amount']?.toString() ?? '0') ?? 0;
+
+    final status = payment['status']?.toString() ?? 'pending';
+
+    final reference = payment['reference']?.toString() ?? '';
+
+    final destination = payment['payment_destination']?.toString() ?? '';
+
+    final tillNumber = payment['till_number']?.toString() ?? '';
+
+    return Card(
+      elevation: 0,
+      margin: const EdgeInsets.only(bottom: 10),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: () => _showPaymentDetails(payment),
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Row(
+            children: [
+              CircleAvatar(
+                child: Text(
+                  status == 'paid' ? '✓' : 'KSh',
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+              ),
+
+              const SizedBox(width: 12),
+
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Tenant payment',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 15,
+                      ),
+                    ),
+
+                    const SizedBox(height: 4),
+
+                    Text(
+                      'Tenant ID: ${payment['tenant_id'] ?? 'Unknown'}',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: Colors.grey.shade600,
+                      ),
+                    ),
+
+                    const SizedBox(height: 3),
+
+                    Text(
+                      'Property ID: ${payment['property_id'] ?? 'Unknown'}',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: Colors.grey.shade600,
+                      ),
+                    ),
+
+                    if (tillNumber.isNotEmpty) ...[
+                      const SizedBox(height: 3),
+                      Text(
+                        'Till: $tillNumber',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: Colors.grey.shade600,
+                        ),
+                      ),
+                    ],
+
+                    if (destination.isNotEmpty) ...[
+                      const SizedBox(height: 3),
+                      Text(
+                        'Destination: $destination',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: Colors.grey.shade600,
+                        ),
+                      ),
+                    ],
+
+                    if (reference.isNotEmpty) ...[
+                      const SizedBox(height: 3),
+                      Text(
+                        'Ref: $reference',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: Colors.grey.shade600,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+
+              const SizedBox(width: 8),
+
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Text(
+                    'KSh ${amount.toStringAsFixed(2)}',
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 6),
+                  _statusChip(status),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _statusChip(String status) {
+    String label;
+
+    switch (status) {
+      case 'paid':
+        label = 'Paid';
+        break;
+      case 'processing':
+        label = 'Processing';
+        break;
+      case 'failed':
+        label = 'Failed';
+        break;
+      case 'cancelled':
+        label = 'Cancelled';
+        break;
+      default:
+        label = 'Pending';
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(20),
+        color: status == 'paid'
+            ? Colors.green.withValues(alpha: 0.12)
+            : status == 'failed'
+            ? Colors.red.withValues(alpha: 0.12)
+            : Colors.orange.withValues(alpha: 0.12),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 10,
+          fontWeight: FontWeight.bold,
+          color: status == 'paid'
+              ? Colors.green.shade700
+              : status == 'failed'
+              ? Colors.red.shade700
+              : Colors.orange.shade700,
+        ),
+      ),
+    );
+  }
+
+  void _showPaymentDetails(Map<String, dynamic> payment) {
+    final amount = double.tryParse(payment['amount']?.toString() ?? '0') ?? 0;
+
+    showModalBottomSheet(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) {
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 30),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Payment Details',
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+              ),
+
+              const Divider(height: 28),
+
+              _detailRow('Amount', 'KSh ${amount.toStringAsFixed(2)}'),
+
+              _detailRow(
+                'Status',
+                payment['status']?.toString().toUpperCase() ?? 'PENDING',
+              ),
+
+              _detailRow(
+                'Payment method',
+                payment['payment_method']?.toString() ?? 'till',
+              ),
+
+              _detailRow(
+                'Till number',
+                payment['till_number']?.toString() ?? 'Not available',
+              ),
+
+              _detailRow(
+                'Destination',
+                payment['payment_destination']?.toString() ?? 'Not available',
+              ),
+
+              _detailRow(
+                'Reference',
+                payment['reference']?.toString() ?? 'Not available',
+              ),
+
+              const SizedBox(height: 16),
+
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton(
+                  onPressed: () => Navigator.pop(sheetContext),
+                  child: const Text('Close'),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _detailRow(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 130,
+            child: Text(
+              label,
+              style: TextStyle(color: Colors.grey.shade600, fontSize: 13),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              value,
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ============================================================
+// MAINTENANCE PAGE
+// ============================================================
+
+class MaintenancePage extends StatelessWidget {
+  const MaintenancePage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text(
+          'Maintenance',
+          style: TextStyle(fontWeight: FontWeight.bold),
+        ),
+      ),
+      body: const Center(
+        child: Text(
+          'Maintenance',
+          style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+        ),
+      ),
+    );
+  }
+}
+
+class OpenNestStore {
+  // ============================================================
+  // SUPABASE
+  // ============================================================
+
+  static final SupabaseClient supabase = Supabase.instance.client;
+
+  static String _normalizeUnitStatus(String status) {
+    switch (status.toLowerCase().trim()) {
+      case 'occupied':
+        return 'Occupied';
+      case 'reserved':
+        return 'Reserved';
+      case 'maintenance':
+        return 'Maintenance';
+      case 'vacant':
+      default:
+        return 'Vacant';
+    }
+  }
+
+  // ============================================================
+  // LOAD PROPERTIES FROM SUPABASE
+  // ============================================================
+
+  // Prevent multiple pages from loading the same data simultaneously.
+  static Future<void>? _propertiesLoadRequest;
+
+  static double? _toDouble(dynamic value) {
+    if (value == null) return null;
+
+    if (value is num) {
+      return value.toDouble();
+    }
+
+    return double.tryParse(value.toString());
+  }
+
+  static Future<void> loadPropertiesFromSupabase() async {
+    if (_propertiesLoadRequest != null) {
+      await _propertiesLoadRequest;
+      return;
+    }
+
+    final request = _loadPropertiesFromSupabaseInternal();
+    _propertiesLoadRequest = request;
+
+    try {
+      await request;
+    } finally {
+      if (identical(_propertiesLoadRequest, request)) {
+        _propertiesLoadRequest = null;
+      }
+    }
+  }
+
+  static Future<void> _loadPropertiesFromSupabaseInternal() async {
+    // Marketplace data is loaded through a SECURITY DEFINER RPC that
+    // exposes only fields safe for public apartment discovery.
+    //
+    // Do NOT query the private properties/units tables directly here.
+    final response = await supabase.rpc('get_public_marketplace');
+
+    if (response.isEmpty) {
+      debugPrint('Supabase: no public marketplace listings found.');
+      properties.clear();
+      apartments.clear();
+      return;
+    }
+
+    final propertyMap = <String, Property>{};
+    final loadedApartments = <Apartment>[];
+
+    for (final rawRow in response) {
+      final row = Map<String, dynamic>.from(rawRow as Map);
+
+      final propertyId = row['property_id']?.toString() ?? '';
+
+      if (propertyId.isEmpty) {
+        continue;
+      }
+
+      // Build each property only once.
+      propertyMap.putIfAbsent(
+        propertyId,
+        () => Property(
+          id: propertyId,
+          // ownerId is intentionally NOT loaded by the marketplace RPC.
+          ownerId: '',
+          name: row['property_name']?.toString() ?? '',
+          county: row['county']?.toString() ?? '',
+          subcounty: row['subcounty']?.toString() ?? '',
+          location: row['location']?.toString() ?? '',
+          address: row['address']?.toString() ?? '',
+          latitude: _toDouble(row['latitude']),
+          longitude: _toDouble(row['longitude']),
+          description: row['description']?.toString() ?? '',
+          imagePaths: row['image_paths'] is List
+              ? List<String>.from(
+                  (row['image_paths'] as List)
+                      .map((item) => item.toString())
+                      .where((item) => item.trim().isNotEmpty),
+                )
+              : const [],
+        ),
+      );
+
+      final unitId = row['unit_id']?.toString() ?? '';
+
+      if (unitId.isEmpty) {
+        continue;
+      }
+
+      loadedApartments.add(
+        Apartment(
+          id: unitId,
+          number: row['unit_number']?.toString() ?? '',
+          type: row['unit_type']?.toString() ?? '',
+          rent: row['monthly_rent']?.toString() ?? '0',
+          tenant: '',
+          status: _normalizeUnitStatus(row['status']?.toString() ?? 'vacant'),
+          propertyId: propertyId,
+          propertyName: row['property_name']?.toString() ?? '',
+          location: row['location']?.toString() ?? '',
+          description: row['description']?.toString() ?? '',
+
+          isBoosted: row['is_boosted'] == true,
+          boostExpiresAt: row['boost_expires_at'] != null
+              ? DateTime.tryParse(row['boost_expires_at'].toString())
+              : null,
+          likeCount: int.tryParse(row['like_count']?.toString() ?? '0') ?? 0,
+        ),
+      );
+    }
+
+    properties
+      ..clear()
+      ..addAll(propertyMap.values);
+
+    apartments
+      ..clear()
+      ..addAll(loadedApartments);
+
+    debugPrint(
+      'Supabase: secure marketplace loaded '
+      '${properties.length} properties and '
+      '${apartments.length} vacant units.',
+    );
+  }
+
+  // Load only properties and units belonging to the logged-in owner.
+  // This is separate from the public marketplace loader.
+  static Future<void> loadOwnerPropertiesFromSupabase() async {
+    final user = supabase.auth.currentUser;
+
+    if (user == null) {
+      debugPrint('OWNER PROPERTIES: No authenticated user.');
+      ownerProperties.clear();
+      ownerApartments.clear();
+      return;
+    }
+
+    // This loader is ONLY for property-owner accounts.
+    // Never let a landlord, tenant, or JUMAA owner/admin
+    // accidentally clear the shared property/unit state.
+    final profile = await supabase
+        .from('profiles')
+        .select('role')
+        .eq('id', user.id)
+        .maybeSingle();
+
+    final role = profile?['role']?.toString().toLowerCase().trim() ?? '';
+
+    if (role != 'owner') {
+      debugPrint(
+        'OWNER PROPERTIES: skipped because current role=$role '
+        '(user=${user.id})',
+      );
+      return;
+    }
+
+    debugPrint('OWNER PROPERTIES: loading properties for owner ${user.id}');
+
+    final propertyResponse = await supabase
+        .from('properties')
+        .select('''
+          id,
+          owner_id,
+          name,
+          description,
+          location,
+          address,
+          county,
+          subcounty,
+          latitude,
+          longitude,
+          email,
+          phone,
+          payment_method,
+          mpesa_till_number,
+          mpesa_paybill_number,
+          mpesa_account_number,
+          payments_enabled,
+          image_paths
+        ''')
+        .eq('owner_id', user.id)
+        .order('created_at', ascending: false);
+
+    final rows = List<Map<String, dynamic>>.from(propertyResponse);
+
+    final loadedOwnerProperties = <Property>[];
+
+    for (final row in rows) {
+      loadedOwnerProperties.add(
+        Property(
+          id: row['id']?.toString() ?? '',
+          ownerId: row['owner_id']?.toString() ?? user.id,
+          name: row['name']?.toString() ?? '',
+          county: row['county']?.toString() ?? '',
+          subcounty: row['subcounty']?.toString() ?? '',
+          location: row['location']?.toString() ?? '',
+          address: row['address']?.toString() ?? '',
+          latitude: _toDouble(row['latitude']),
+          longitude: _toDouble(row['longitude']),
+          description: row['description']?.toString() ?? '',
+          email: row['email']?.toString() ?? '',
+          phone: row['phone']?.toString() ?? '',
+          paymentMethod: row['payment_method']?.toString() ?? 'till',
+          mpesaTillNumber: row['mpesa_till_number']?.toString() ?? '',
+          mpesaPaybillNumber: row['mpesa_paybill_number']?.toString() ?? '',
+          mpesaAccountNumber: row['mpesa_account_number']?.toString() ?? '',
+          paymentsEnabled: row['payments_enabled'] is bool
+              ? row['payments_enabled'] as bool
+              : true,
+          imagePaths: row['image_paths'] is List
+              ? List<String>.from(
+                  (row['image_paths'] as List).map((item) => item.toString()),
+                )
+              : const [],
+        ),
+      );
+    }
+
+    final propertyIds = loadedOwnerProperties
+        .map((property) => property.id)
+        .toSet();
+
+    final ownerUnits = <Apartment>[];
+
+    if (propertyIds.isNotEmpty) {
+      final unitResponse = await supabase
+          .from('units')
+          .select('''
+            id,
+            property_id,
+            unit_number,
+            unit_type,
+            monthly_rent,
+            status
+          ''')
+          .inFilter('property_id', propertyIds.toList());
+
+      for (final rawRow in unitResponse) {
+        final row = Map<String, dynamic>.from(rawRow as Map);
+        final propertyId = row['property_id']?.toString() ?? '';
+
+        if (!propertyIds.contains(propertyId)) {
+          continue;
+        }
+
+        final property = loadedOwnerProperties.firstWhere(
+          (item) => item.id == propertyId,
+        );
+
+        ownerUnits.add(
+          Apartment(
+            id: row['id']?.toString() ?? '',
+            number: row['unit_number']?.toString() ?? '',
+            type: row['unit_type']?.toString() ?? '',
+            rent: row['monthly_rent']?.toString() ?? '0',
+            tenant: '',
+            status: _normalizeUnitStatus(row['status']?.toString() ?? 'vacant'),
+            propertyId: propertyId,
+            propertyName: property.name,
+            location: property.location,
+            description: property.description,
+          ),
+        );
+      }
+    }
+
+    ownerProperties
+      ..clear()
+      ..addAll(loadedOwnerProperties);
+
+    ownerApartments
+      ..clear()
+      ..addAll(ownerUnits);
+
+    debugPrint(
+      'OWNER PROPERTIES: loaded '
+      '${ownerProperties.length} properties and '
+      '${ownerApartments.length} units for owner ${user.id}',
+    );
+
+    for (final property in ownerProperties) {
+      debugPrint(
+        'OWNER PROPERTY: ${property.name} '
+        '(${property.id}) owner=${property.ownerId}',
+      );
+    }
+  }
+
+  static Future<void> loadUnitsFromSupabase() async {
+    // Marketplace units are loaded together with their property through
+    // get_public_marketplace(). This method is intentionally a no-op for
+    // marketplace loading so we don't query the private units table.
+    debugPrint(
+      'Supabase: units are loaded through the secure marketplace RPC.',
+    );
+  }
+
+  static Future<void> loadMarketplaceDataFromSupabase() async {
+    // Properties must load first because units use property information
+    // such as property name and location.
+    await loadPropertiesFromSupabase();
+    // Load units only after properties are available.
+    await loadUnitsFromSupabase();
+  }
+
+  // ============================================================
+  // PROPERTIES
+  // ============================================================
+
+  // Data is loaded from Supabase.
+  // No hardcoded properties or apartments.
+  // ============================================================
+  // PUBLIC MARKETPLACE STATE
+  // ============================================================
+
+  static final List<Property> properties = [];
+
+  static final List<Apartment> apartments = [];
+
+  // ============================================================
+  // OWNER / PRIVATE MANAGEMENT STATE
+  // ============================================================
+
+  static final List<Property> ownerProperties = [];
+
+  static final List<Apartment> ownerApartments = [];
+
+  static final List<Owner> owners = [];
+
+  // ============================================================
+  // OWNER PERSISTENCE
+  // ============================================================
+
+  static Future<void> loadOwners() async {
+    final prefs = await SharedPreferences.getInstance();
+
+    final count = prefs.getInt('owner_count') ?? 0;
+
+    owners.clear();
+
+    for (int i = 0; i < count; i++) {
+      // Remove passwords saved by older JUMAA versions. Owner authentication
+      // is handled exclusively by Supabase Auth.
+      await prefs.remove('owner_${i}_password');
+      final email = prefs.getString('owner_${i}_email');
+
+      if (email == null || email.isEmpty) {
+        continue;
+      }
+
+      owners.add(
+        Owner(
+          id:
+              prefs.getString('owner_${i}_id') ??
+              DateTime.now().millisecondsSinceEpoch.toString(),
+          fullName: prefs.getString('owner_${i}_fullName') ?? '',
+          email: email,
+          phone: prefs.getString('owner_${i}_phone') ?? '',
+          propertyName: prefs.getString('owner_${i}_propertyName') ?? '',
+          location: prefs.getString('owner_${i}_location') ?? '',
+          units: prefs.getString('owner_${i}_units') ?? '',
+          address: prefs.getString('owner_${i}_address') ?? '',
+        ),
+      );
+    }
+  }
+
+  static Future<void> saveOwners() async {
+    final prefs = await SharedPreferences.getInstance();
+
+    await prefs.setInt('owner_count', owners.length);
+
+    for (int i = 0; i < owners.length; i++) {
+      final owner = owners[i];
+
+      // Clear any plaintext password left by earlier app versions.
+      await prefs.remove('owner_${i}_password');
+      await prefs.setString('owner_${i}_id', owner.id);
+      await prefs.setString('owner_${i}_fullName', owner.fullName);
+      await prefs.setString('owner_${i}_email', owner.email);
+      await prefs.setString('owner_${i}_phone', owner.phone);
+      await prefs.setString('owner_${i}_propertyName', owner.propertyName);
+      await prefs.setString('owner_${i}_location', owner.location);
+      await prefs.setString('owner_${i}_units', owner.units);
+      await prefs.setString('owner_${i}_address', owner.address);
+    }
+  }
+
+  static Owner? findOwnerByEmail(String email) {
+    final normalized = email.trim().toLowerCase();
+
+    for (final owner in owners) {
+      if (owner.email.trim().toLowerCase() == normalized) {
+        return owner;
+      }
+    }
+
+    return null;
+  }
+
+  static final List<Landlord> landlords = [];
+
+  static Future<void> loadLandlords() async {
+    try {
+      debugPrint('LANDLORDS: Loading landlords for current owner...');
+
+      final user = supabase.auth.currentUser;
+
+      if (user == null) {
+        debugPrint('LANDLORDS: No authenticated user.');
+        landlords.clear();
+        return;
+      }
+
+      debugPrint('LANDLORDS: Current user = ${user.id}');
+
+      // Get only properties belonging to the logged-in owner.
+      final propertyRows = await supabase
+          .from('properties')
+          .select('id, name, landlord_id')
+          .eq('owner_id', user.id);
+
+      debugPrint(
+        'LANDLORDS: Found ${propertyRows.length} property/properties '
+        'for owner ${user.id}',
+      );
+
+      final landlordIds = <String>[];
+
+      for (final row in propertyRows) {
+        final landlordId = row['landlord_id']?.toString();
+
+        if (landlordId != null &&
+            landlordId.isNotEmpty &&
+            !landlordIds.contains(landlordId)) {
+          landlordIds.add(landlordId);
+        }
+      }
+
+      landlords.clear();
+
+      if (landlordIds.isEmpty) {
+        debugPrint(
+          'LANDLORDS: No landlords assigned to this owner properties.',
+        );
+        return;
+      }
+
+      // Load only landlords assigned to those properties.
+      debugPrint(
+        'LANDLORDS DEBUG: landlord IDs from properties = $landlordIds',
+      );
+
+      final landlordRows = await supabase
+          .from('landlords')
+          .select('id, full_name, email, phone')
+          .inFilter('id', landlordIds);
+
+      debugPrint(
+        'LANDLORDS DEBUG: landlord query returned ${landlordRows.length} row(s)',
+      );
+
+      for (final landlordRow in landlordRows) {
+        debugPrint(
+          'LANDLORD DEBUG ROW: '
+          'id=${landlordRow['id']} '
+          'name=${landlordRow['full_name']} '
+          'email=${landlordRow['email']}',
+        );
+      }
+
+      final propertiesByLandlordId = <String, Map<String, dynamic>>{};
+
+      for (final row in propertyRows) {
+        final landlordId = row['landlord_id']?.toString();
+
+        if (landlordId != null && landlordId.isNotEmpty) {
+          propertiesByLandlordId[landlordId] = Map<String, dynamic>.from(row);
+        }
+      }
+
+      for (final row in landlordRows) {
+        final landlordId = row['id']?.toString() ?? '';
+
+        if (landlordId.isEmpty) continue;
+
+        final property = propertiesByLandlordId[landlordId];
+
+        landlords.add(
+          Landlord(
+            id: landlordId,
+            fullName: row['full_name']?.toString() ?? '',
+            email: row['email']?.toString() ?? '',
+            phone: row['phone']?.toString() ?? '',
+            temporaryPassword: '',
+            mustResetPassword: false,
+            propertyName: property?['name']?.toString() ?? '',
+            propertyId: property?['id']?.toString() ?? '',
+          ),
+        );
+      }
+
+      debugPrint(
+        'LANDLORDS: Loaded ${landlords.length} landlord(s) '
+        'for owner ${user.id}.',
+      );
+    } catch (e) {
+      debugPrint('LANDLORDS LOAD ERROR: $e');
+      rethrow;
+    }
+  }
+
+  static Future<void> saveLandlords() async {
+    final prefs = await SharedPreferences.getInstance();
+
+    await prefs.setInt('landlord_count', landlords.length);
+
+    for (int i = 0; i < landlords.length; i++) {
+      final landlord = landlords[i];
+
+      await prefs.setString('landlord_${i}_id', landlord.id);
+      await prefs.setString('landlord_${i}_fullName', landlord.fullName);
+      await prefs.setString('landlord_${i}_email', landlord.email);
+      await prefs.setString('landlord_${i}_phone', landlord.phone);
+      // Do not persist temporary or permanent passwords on the device.
+      await prefs.remove('landlord_${i}_password');
+      await prefs.setBool(
+        'landlord_${i}_mustReset',
+        landlord.mustResetPassword,
+      );
+      await prefs.setString(
+        'landlord_${i}_propertyName',
+        landlord.propertyName,
+      );
+      await prefs.setString('landlord_${i}_propertyId', landlord.propertyId);
+    }
+  }
+
+  static Landlord? findLandlordByEmail(String email) {
+    final normalized = email.trim().toLowerCase();
+
+    for (final landlord in landlords) {
+      if (landlord.email.trim().toLowerCase() == normalized) {
+        return landlord;
+      }
+    }
+
+    return null;
+  }
+
+  static Future<void> savePropertyDescription({
+    required String propertyId,
+    required String description,
+  }) async {
+    if (propertyId.isEmpty) {
+      throw Exception('Property ID is missing.');
+    }
+
+    await supabase
+        .from('properties')
+        .update({'description': description.trim()})
+        .eq('id', propertyId);
+
+    final propertyIndex = properties.indexWhere(
+      (property) => property.id == propertyId,
+    );
+
+    if (propertyIndex != -1) {
+      properties[propertyIndex].description = description.trim();
+    }
+
+    for (final unit in apartments) {
+      if (unit.propertyId == propertyId) {
+        unit.description = description.trim();
+      }
+    }
+  }
+
+  static Future<Landlord?> loadLandlordProfile() async {
+    final user = supabase.auth.currentUser;
+
+    if (user == null) {
+      return null;
+    }
+
+    try {
+      final landlordRow = await supabase
+          .from('landlords')
+          .select('id, full_name, email, phone')
+          .eq('id', user.id)
+          .maybeSingle();
+
+      if (landlordRow == null) {
+        debugPrint(
+          'LANDLORD PROFILE: No landlord found for auth user ${user.id}',
+        );
+        return null;
+      }
+
+      // The profiles table is authoritative for the mandatory first-login
+      // password reset. Fail closed if its status cannot be read.
+      final authProfile = await supabase
+          .from('profiles')
+          .select('role,must_reset_password')
+          .eq('id', user.id)
+          .maybeSingle();
+
+      if (authProfile == null ||
+          authProfile['role']?.toString().toLowerCase() != 'landlord') {
+        throw Exception('Landlord authentication profile could not be verified.');
+      }
+
+      final propertyRow = await supabase
+          .from('properties')
+          .select('id, name')
+          .eq('landlord_id', user.id)
+          .maybeSingle();
+
+      final landlord = Landlord(
+        id: landlordRow['id']?.toString() ?? user.id,
+        fullName: landlordRow['full_name']?.toString() ?? '',
+        email: landlordRow['email']?.toString() ?? user.email ?? '',
+        phone: landlordRow['phone']?.toString() ?? '',
+        temporaryPassword: '',
+        mustResetPassword: authProfile['must_reset_password'] == true,
+        propertyName: propertyRow?['name']?.toString() ?? '',
+        propertyId: propertyRow?['id']?.toString() ?? '',
+      );
+
+      landlords
+        ..clear()
+        ..add(landlord);
+
+      debugPrint(
+        'LANDLORD PROFILE: ${landlord.fullName} | '
+        '${landlord.email} | '
+        '${landlord.propertyName} | '
+        '${landlord.propertyId}',
+      );
+
+      return landlord;
+    } catch (e) {
+      debugPrint('LANDLORD PROFILE LOAD ERROR: $e');
+      return null;
+    }
+  }
+
+  static Future<Map<String, dynamic>?> loadTenantProfile() async {
+    final user = supabase.auth.currentUser;
+
+    if (user == null) {
+      debugPrint('TENANT PROFILE: No authenticated user.');
+      return null;
+    }
+
+    try {
+      // Load the tenant record first.
+      final tenantRow = await supabase
+          .from('tenants')
+          .select('''
+            id,
+            auth_user_id,
+            property_id,
+            unit_id,
+            full_name,
+            email,
+            phone,
+            account_status,
+            move_in_date,
+            properties (
+              id,
+              name,
+              description,
+              location,
+              address,
+              phone,
+              email,
+              county,
+              subcounty,
+              is_suspended
+            )
+          ''')
+          .eq('auth_user_id', user.id)
+          .maybeSingle();
+
+      if (tenantRow == null) {
+        debugPrint('TENANT PROFILE: No tenant found for auth user ${user.id}');
+        return null;
+      }
+
+      final profile = Map<String, dynamic>.from(tenantRow);
+
+      // Tenant invitations require a password change before dashboard access.
+      // Fail closed if the profile flag cannot be verified.
+      var mustResetPassword = true;
+      try {
+        final authProfile = await supabase
+            .from('profiles')
+            .select('must_reset_password')
+            .eq('id', user.id)
+            .maybeSingle();
+
+        if (authProfile == null) {
+          throw Exception('Tenant authentication profile was not found.');
+        }
+        mustResetPassword = authProfile['must_reset_password'] == true;
+      } catch (_) {
+        debugPrint(
+          'TENANT PASSWORD STATUS: could not verify reset requirement; '
+          'requiring a password change.',
+        );
+      }
+      profile['must_reset_password'] = mustResetPassword;
+
+      final propertyId = tenantRow['property_id']?.toString().trim() ?? '';
+      final unitId = tenantRow['unit_id']?.toString().trim() ?? '';
+
+      debugPrint(
+        'TENANT PROFILE: '
+        '${tenantRow['full_name']} | '
+        '${tenantRow['email']} | '
+        'property=$propertyId | '
+        'unit=$unitId',
+      );
+
+      // Explicitly load the assigned unit using tenants.unit_id.
+      // We do this instead of relying on PostgREST's nested relationship,
+      // because the tenant can have a valid unit_id even when the embedded
+      // units relationship returns null.
+      if (unitId.isNotEmpty) {
+        try {
+          final unitRow = await supabase
+              .from('units')
+              .select('''
+                id,
+                property_id,
+                unit_number,
+                unit_type,
+                rent,
+                monthly_rent,
+                status
+              ''')
+              .eq('id', unitId)
+              .maybeSingle();
+
+          if (unitRow != null) {
+            profile['units'] = Map<String, dynamic>.from(unitRow);
+
+            debugPrint(
+              'TENANT UNIT LOAD: '
+              'id=${unitRow['id']} | '
+              'number=${unitRow['unit_number']} | '
+              'type=${unitRow['unit_type']} | '
+              'rent=${unitRow['monthly_rent'] ?? unitRow['rent']} | '
+              'status=${unitRow['status']}',
+            );
+          } else {
+            profile['units'] = null;
+
+            debugPrint('TENANT UNIT LOAD: No unit found for unit_id=$unitId');
+          }
+        } catch (e) {
+          profile['units'] = null;
+          debugPrint('TENANT UNIT LOAD ERROR: $e');
+        }
+      } else {
+        profile['units'] = null;
+        debugPrint('TENANT UNIT LOAD: Tenant has no unit_id.');
+      }
+
+      debugPrint('TENANT PROPERTY DATA: ${profile['properties']}');
+      debugPrint('TENANT UNIT DATA: ${profile['units']}');
+
+      return profile;
+    } catch (e) {
+      debugPrint('TENANT PROFILE LOAD ERROR: $e');
+      return null;
+    }
+  }
+
+  static Future<Landlord?> loadLandlordById(String id) async {
+    final row = await supabase
+        .from('landlords')
+        .select('id, full_name, email, phone')
+        .eq('id', id)
+        .maybeSingle();
+
+    if (row == null) {
+      return null;
+    }
+
+    final propertyRow = await supabase
+        .from('properties')
+        .select('id, name')
+        .eq('landlord_id', id)
+        .maybeSingle();
+
+    return Landlord(
+      id: row['id']?.toString() ?? id,
+      fullName: row['full_name']?.toString() ?? '',
+      email: row['email']?.toString() ?? '',
+      phone: row['phone']?.toString() ?? '',
+      temporaryPassword: '',
+      mustResetPassword: false,
+      propertyName: propertyRow?['name']?.toString() ?? '',
+      propertyId: propertyRow?['id']?.toString() ?? '',
+    );
+  }
+}
+
+// ============================================================
+// TENANT FIRST-LOGIN PASSWORD CHANGE
+// ============================================================
+
+class TenantResetPasswordPage extends StatefulWidget {
+  final Map<String, dynamic> tenantProfile;
+
+  const TenantResetPasswordPage({super.key, required this.tenantProfile});
+
+  @override
+  State<TenantResetPasswordPage> createState() =>
+      _TenantResetPasswordPageState();
+}
+
+class _TenantResetPasswordPageState extends State<TenantResetPasswordPage> {
+  final _passwordController = TextEditingController();
+  final _confirmController = TextEditingController();
+  bool _obscurePassword = true;
+  bool _obscureConfirm = true;
+  bool _saving = false;
+
+  Future<void> _savePassword() async {
+    final password = _passwordController.text;
+    final confirmation = _confirmController.text;
+
+    if (password.length < 8) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Your new password must be at least 8 characters.'),
+        ),
+      );
+      return;
+    }
+
+    if (password != confirmation) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('The passwords do not match.')),
+      );
+      return;
+    }
+
+    setState(() => _saving = true);
+    try {
+      final response = await OpenNestStore.supabase.functions.invoke(
+        'update-tenant-password',
+        body: {'new_password': password},
+      );
+      final data = response.data;
+      if (data is! Map || data['success'] != true) {
+        throw Exception(
+          data is Map && data['error'] != null
+              ? data['error'].toString()
+              : 'Could not update your password.',
+        );
+      }
+
+      widget.tenantProfile['must_reset_password'] = false;
+      if (!mounted) return;
+
+      Navigator.pushAndRemoveUntil(
+        context,
+        MaterialPageRoute(
+          builder: (_) => TenantDashboardPage(
+            tenantProfile: widget.tenantProfile,
+          ),
+        ),
+        (route) => false,
+      );
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _saving = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            error.toString().replaceFirst('Exception: ', ''),
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _passwordController.dispose();
+    _confirmController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final name = widget.tenantProfile['full_name']?.toString() ?? 'Tenant';
+    return Scaffold(
+      appBar: AppBar(
+        automaticallyImplyLeading: false,
+        title: const Text('Create New Password'),
+      ),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(24),
+          children: [
+            const SizedBox(height: 24),
+            const Icon(Icons.lock_reset_rounded, size: 72),
+            const SizedBox(height: 20),
+            const Text(
+              'Secure your account',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              'Welcome $name. Your temporary password is for first-time '
+              'access only. Create a new password to continue to JUMAA.',
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 30),
+            TextField(
+              controller: _passwordController,
+              obscureText: _obscurePassword,
+              decoration: InputDecoration(
+                labelText: 'New password',
+                border: const OutlineInputBorder(),
+                suffixIcon: IconButton(
+                  onPressed: () => setState(
+                    () => _obscurePassword = !_obscurePassword,
+                  ),
+                  icon: Icon(
+                    _obscurePassword
+                        ? Icons.visibility_outlined
+                        : Icons.visibility_off_outlined,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              controller: _confirmController,
+              obscureText: _obscureConfirm,
+              decoration: InputDecoration(
+                labelText: 'Confirm new password',
+                border: const OutlineInputBorder(),
+                suffixIcon: IconButton(
+                  onPressed: () => setState(
+                    () => _obscureConfirm = !_obscureConfirm,
+                  ),
+                  icon: Icon(
+                    _obscureConfirm
+                        ? Icons.visibility_outlined
+                        : Icons.visibility_off_outlined,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 24),
+            FilledButton(
+              onPressed: _saving ? null : _savePassword,
+              child: _saving
                   ? const SizedBox(
-                      width: 18,
-                      height: 18,
+                      height: 20,
+                      width: 20,
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
-                  : const Icon(Icons.save_outlined),
-              label: Text(_saving ? 'Saving…' : 'Save Unit'),
+                  : const Text('SAVE NEW PASSWORD'),
             ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ============================================================
+// JUMAA - TENANT DASHBOARD
+// ============================================================
+
+class TenantDashboardPage extends StatefulWidget {
+  final Map<String, dynamic> tenantProfile;
+
+  const TenantDashboardPage({super.key, required this.tenantProfile});
+
+  @override
+  State<TenantDashboardPage> createState() => _TenantDashboardPageState();
+}
+
+class _TenantDashboardPageState extends State<TenantDashboardPage> {
+  int currentIndex = 0;
+
+  Map<String, dynamic> get tenant {
+    return widget.tenantProfile;
+  }
+
+  Map<String, dynamic> get property {
+    final value = tenant['properties'];
+    if (value is Map) {
+      return Map<String, dynamic>.from(value);
+    }
+    return {};
+  }
+
+  Map<String, dynamic> get unit {
+    final value = tenant['units'];
+    if (value is Map) {
+      return Map<String, dynamic>.from(value);
+    }
+    return {};
+  }
+
+  String _value(dynamic value, [String fallback = 'Not provided']) {
+    final text = value?.toString().trim() ?? '';
+    return text.isEmpty ? fallback : text;
+  }
+
+  Future<bool> _isTenantPropertySuspended() async {
+    final propertyId = tenant['property_id']?.toString().trim() ?? '';
+
+    if (propertyId.isEmpty) {
+      debugPrint(
+        'TENANT SUSPENSION: No property ID available; '
+        'treating property as active.',
+      );
+      return false;
+    }
+
+    try {
+      final row = await OpenNestStore.supabase
+          .from('properties')
+          .select('is_suspended')
+          .eq('id', propertyId)
+          .maybeSingle();
+
+      final suspended = row?['is_suspended'] == true;
+
+      debugPrint(
+        'TENANT SUSPENSION: property=$propertyId '
+        'is_suspended=$suspended',
+      );
+
+      return suspended;
+    } catch (e) {
+      debugPrint('TENANT SUSPENSION CHECK ERROR: $e');
+
+      // Do not unexpectedly lock a tenant because of a temporary
+      // network/query failure. The server-side property state will
+      // still be enforced where applicable.
+      return false;
+    }
+  }
+
+  Future<void> _selectPage(int index) async {
+    if (!mounted) return;
+
+    // Dashboard is always available.
+    if (index == 0) {
+      setState(() {
+        currentIndex = 0;
+      });
+      return;
+    }
+
+    final suspended = await _isTenantPropertySuspended();
+
+    if (!mounted) return;
+
+    if (suspended) {
+      debugPrint(
+        'TENANT NAV LOCK: property is suspended; '
+        'blocked index=$index',
+      );
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'This apartment is currently suspended. '
+            'Only your dashboard is accessible.',
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+
+      // Make sure the tenant remains on Dashboard.
+      if (currentIndex != 0) {
+        setState(() {
+          currentIndex = 0;
+        });
+      }
+
+      return;
+    }
+
+    setState(() {
+      currentIndex = index;
+    });
+
+    debugPrint('TENANT NAV DEBUG: currentIndex changed to $currentIndex');
+  }
+
+  List<Widget> get pages => [
+    _buildDashboardPage(),
+    ChatListScreen(
+      tenantProfile: widget.tenantProfile,
+      propertyId: widget.tenantProfile['property_id']?.toString(),
+      propertyName: property['name']?.toString(),
+    ),
+    const TenantAnnouncementsPage(),
+    TenantNotificationsPage(tenantProfile: widget.tenantProfile),
+    TenantRentCollectionPage(tenantProfile: widget.tenantProfile),
+    SettingsPage(
+      isDarkMode: Theme.of(context).brightness == Brightness.dark,
+      onDarkModeChanged: (enabled) {
+        final state = context.findAncestorStateOfType<_ApartmentAppState>();
+
+        state?._setDarkMode(enabled);
+      },
+      showLogout: true,
+      tenantProfile: widget.tenantProfile,
+    ),
+  ];
+
+  Widget _buildDashboardPage() {
+    final tenantName = _value(tenant['full_name'], 'Tenant');
+    final propertyName = _value(property['name'], 'My Home');
+    final unitNumber = _value(unit['unit_number'], '');
+    final unitType = _value(unit['unit_type'], '');
+    final rent = _value(unit['monthly_rent'] ?? unit['rent'], '');
+    final location = _value(property['location'], '');
+    final accountStatus = _value(tenant['account_status'], 'active');
+
+    final hasUnit = unitNumber.isNotEmpty;
+    final hasRent = rent.isNotEmpty;
+    final hasLocation = location.isNotEmpty;
+    final hasUnitType = unitType.isNotEmpty;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text(
+          'My Home',
+          style: TextStyle(fontWeight: FontWeight.bold),
+        ),
+        actions: [
+          IconButton(
+            tooltip: 'Logout',
+            icon: const Icon(Icons.logout),
+            onPressed: () async {
+              final navigator = Navigator.of(context);
+
+              await OpenNestStore.supabase.auth.signOut();
+
+              if (!mounted) return;
+
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.remove('jumaa_logged_in');
+              await prefs.remove('jumaa_logged_in_email');
+              await prefs.remove('jumaa_logged_in_role');
+
+              if (!mounted) return;
+
+              navigator.pushAndRemoveUntil(
+                MaterialPageRoute(builder: (_) => const JUMAALoginPage()),
+                (route) => false,
+              );
+            },
+          ),
+        ],
+      ),
+      body: RefreshIndicator(
+        onRefresh: () async {
+          final profile = await OpenNestStore.loadTenantProfile();
+
+          if (!mounted || profile == null) return;
+
+          setState(() {
+            widget.tenantProfile
+              ..clear()
+              ..addAll(profile);
+          });
+        },
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(20, 18, 20, 30),
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Welcome, $tenantName 👋',
+                        style: const TextStyle(
+                          fontSize: 27,
+                          fontWeight: FontWeight.w800,
+                          color: Color(0xFF0B3D2E),
+                        ),
+                      ),
+                      const SizedBox(height: 7),
+                      const Text(
+                        "Here's what's happening with your home.",
+                        style: TextStyle(color: Colors.black54, fontSize: 15),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+
+            const SizedBox(height: 24),
+
+            // ----------------------------------------------------------
+            // MY HOME
+            // ----------------------------------------------------------
+            Card(
+              elevation: 2,
+              margin: EdgeInsets.zero,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(22),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          width: 54,
+                          height: 54,
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFE8F3EE),
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                          child: const Icon(
+                            Icons.apartment_rounded,
+                            color: Color(0xFF0B3D2E),
+                            size: 29,
+                          ),
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                'MY HOME',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.black54,
+                                  letterSpacing: 1,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                propertyName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 21,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+
+                    const SizedBox(height: 20),
+
+                    if (hasUnit)
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF5F8F6),
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.door_front_door_outlined,
+                              color: Color(0xFF0B3D2E),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Text(
+                                    'YOUR UNIT',
+                                    style: TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.black54,
+                                      letterSpacing: 0.8,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    unitNumber,
+                                    style: const TextStyle(
+                                      fontSize: 20,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                  if (hasUnitType) ...[
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      unitType,
+                                      style: const TextStyle(
+                                        color: Colors.black54,
+                                        fontSize: 13,
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      )
+                    else
+                      _emptyHomeMessage(
+                        Icons.home_work_outlined,
+                        'No unit assigned yet',
+                        'Your property manager has not assigned a unit to this account.',
+                      ),
+
+                    if (hasLocation) ...[
+                      const SizedBox(height: 14),
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.location_on_outlined,
+                            size: 20,
+                            color: Colors.black54,
+                          ),
+                          const SizedBox(width: 9),
+                          Expanded(
+                            child: Text(
+                              location,
+                              style: const TextStyle(
+                                color: Colors.black54,
+                                fontSize: 14,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+
+            const SizedBox(height: 16),
+
+            // ----------------------------------------------------------
+            // RENT
+            // ----------------------------------------------------------
+            Card(
+              elevation: 1,
+              margin: EdgeInsets.zero,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(20),
+                onTap: () => _selectPage(4),
+                child: Padding(
+                  padding: const EdgeInsets.all(18),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 48,
+                        height: 48,
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFE8F3EE),
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: const Icon(
+                          Icons.payments_outlined,
+                          color: Color(0xFF0B3D2E),
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'RENT',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.black54,
+                                letterSpacing: 0.8,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              hasRent ? rent : 'Rent details unavailable',
+                              style: TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.w800,
+                                color: hasRent
+                                    ? const Color(0xFF0B3D2E)
+                                    : Colors.black54,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const Icon(
+                        Icons.chevron_right_rounded,
+                        color: Colors.black45,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+
+            const SizedBox(height: 18),
+
+            // ----------------------------------------------------------
+            // ACCOUNT STATUS
+            // ----------------------------------------------------------
+            Row(
+              children: [
+                const Icon(
+                  Icons.verified_user_outlined,
+                  size: 19,
+                  color: Color(0xFF0B3D2E),
+                ),
+                const SizedBox(width: 8),
+                const Text(
+                  'Account',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w600,
+                    color: Colors.black87,
+                  ),
+                ),
+                const Spacer(),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.green.shade50,
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Text(
+                    accountStatus.toUpperCase(),
+                    style: TextStyle(
+                      color: Colors.green.shade700,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 10,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+
+            const SizedBox(height: 26),
+
+            const Text(
+              'Tenant Services',
+              style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
+            ),
+
+            const SizedBox(height: 12),
+
+            Row(
+              children: [
+                Expanded(
+                  child: _serviceCard(
+                    icon: Icons.payments_outlined,
+                    title: 'Payments',
+                    subtitle: 'Rent & history',
+                    onTap: () => _selectPage(4),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: _serviceCard(
+                    icon: Icons.build_outlined,
+                    title: 'Maintenance',
+                    subtitle: 'Request repairs',
+                    onTap: () {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text(
+                            'Maintenance is currently unavailable. '
+                            'Only your dashboard is accessible.',
+                          ),
+                          behavior: SnackBarBehavior.floating,
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+
+            const SizedBox(height: 12),
+
+            Row(
+              children: [
+                Expanded(
+                  child: _serviceCard(
+                    icon: Icons.chat_bubble_outline,
+                    title: 'Messages',
+                    subtitle: 'Contact landlord',
+                    onTap: () => _selectPage(1),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: _serviceCard(
+                    icon: Icons.notifications_none,
+                    title: 'Notifications',
+                    subtitle: 'Stay updated',
+                    onTap: () => _selectPage(3),
+                  ),
+                ),
+              ],
+            ),
+
+            const SizedBox(height: 12),
+
+            _serviceCard(
+              icon: Icons.campaign_outlined,
+              title: 'Announcements',
+              subtitle: 'Apartment updates',
+              onTap: () => _selectPage(2),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _emptyHomeMessage(IconData icon, String title, String subtitle) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF8F8F8),
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, color: Colors.black45),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 14,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  subtitle,
+                  style: const TextStyle(
+                    color: Colors.black54,
+                    fontSize: 12,
+                    height: 1.4,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _serviceCard({
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    required VoidCallback onTap,
+  }) {
+    final accentColors = <String, Color>{
+      'Payments': const Color(0xFF4F46E5),
+      'Maintenance': const Color(0xFFF97316),
+      'Messages': const Color(0xFF0EA5E9),
+      'Notifications': const Color(0xFFE11D48),
+      'Announcements': const Color(0xFF16A34A),
+    };
+
+    final accent = accentColors[title] ?? const Color(0xFF6366F1);
+
+    return Card(
+      elevation: 1,
+      margin: EdgeInsets.zero,
+      shadowColor: accent.withValues(alpha: 0.15),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+          child: Row(
+            children: [
+              Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: 0.10),
+                  borderRadius: BorderRadius.circular(11),
+                ),
+                child: Icon(icon, size: 21, color: accent),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        color: Colors.grey.shade600,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(
+                Icons.chevron_right_rounded,
+                size: 19,
+                color: accent.withValues(alpha: 0.65),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final pages = [
+      _buildDashboardPage(),
+      ChatListScreen(
+        tenantProfile: widget.tenantProfile,
+        propertyId: widget.tenantProfile['property_id']?.toString(),
+        propertyName: property['name']?.toString(),
+      ),
+      const TenantAnnouncementsPage(),
+      TenantNotificationsPage(tenantProfile: widget.tenantProfile),
+      TenantRentCollectionPage(tenantProfile: widget.tenantProfile),
+      SettingsPage(
+        isDarkMode: Theme.of(context).brightness == Brightness.dark,
+        onDarkModeChanged: (enabled) {
+          final state = context.findAncestorStateOfType<_ApartmentAppState>();
+
+          state?._setDarkMode(enabled);
+        },
+        showLogout: true,
+        tenantProfile: widget.tenantProfile,
+      ),
+    ];
+
+    return PopScope<Object?>(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) return;
+        if (currentIndex != 0) {
+          setState(() => currentIndex = 0);
+        } else {
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(
+              const SnackBar(content: Text('You are already on your home dashboard.')),
+            );
+        }
+      },
+      child: Scaffold(
+      body: IndexedStack(index: currentIndex, children: pages),
+      bottomNavigationBar: NavigationBarTheme(
+        data: const NavigationBarThemeData(
+          height: 62,
+          labelTextStyle: WidgetStatePropertyAll(
+            TextStyle(fontSize: 9, fontWeight: FontWeight.w600),
+          ),
+          iconTheme: WidgetStatePropertyAll(IconThemeData(size: 21)),
+        ),
+        child: NavigationBar(
+          selectedIndex: currentIndex,
+          onDestinationSelected: _selectPage,
+          destinations: const [
+            NavigationDestination(
+              icon: Icon(Icons.dashboard_outlined),
+              selectedIcon: Icon(Icons.dashboard),
+              label: 'Dashboard',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.chat_bubble_outline),
+              selectedIcon: Icon(Icons.chat_bubble),
+              label: 'Messages',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.campaign_outlined),
+              selectedIcon: Icon(Icons.campaign),
+              label: 'Announcements',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.notifications_none),
+              selectedIcon: Icon(Icons.notifications),
+              label: 'Notifications',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.payments_outlined),
+              selectedIcon: Icon(Icons.payments),
+              label: 'Payments',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.settings_outlined),
+              selectedIcon: Icon(Icons.settings),
+              label: 'Settings',
+            ),
+          ],
+        ),
+      ),
+      ),
+    );
+  }
+}
+
+// ============================================================
+// TENANT ANNOUNCEMENTS
+// ============================================================
+
+class TenantAnnouncementsPage extends StatelessWidget {
+  const TenantAnnouncementsPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text(
+          'Announcements',
+          style: TextStyle(fontWeight: FontWeight.bold),
+        ),
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(20),
+        children: const [
+          Card(
+            child: ListTile(
+              leading: Icon(Icons.campaign_outlined),
+              title: Text('No announcements yet'),
+              subtitle: Text(
+                'Apartment announcements from management will appear here.',
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ============================================================
+// TENANT NOTIFICATIONS
+// ============================================================
+
+class TenantNotificationsPage extends StatefulWidget {
+  final Map<String, dynamic> tenantProfile;
+
+  const TenantNotificationsPage({super.key, required this.tenantProfile});
+
+  @override
+  State<TenantNotificationsPage> createState() =>
+      _TenantNotificationsPageState();
+}
+
+class _TenantNotificationsPageState extends State<TenantNotificationsPage> {
+  List<Map<String, dynamic>> _notifications = [];
+  bool _loading = true;
+
+  String get _propertyId =>
+      widget.tenantProfile['property_id']?.toString() ?? '';
+
+  String get _tenantId => widget.tenantProfile['id']?.toString() ?? '';
+
+  @override
+  void initState() {
+    super.initState();
+    _loadNotifications();
+  }
+
+  Future<void> _loadNotifications() async {
+    if (_propertyId.isEmpty) {
+      if (mounted) {
+        setState(() => _loading = false);
+      }
+      return;
+    }
+
+    try {
+      final response = await OpenNestStore.supabase
+          .from('notifications')
+          .select(
+            'id, user_id, property_id, title, message, type, '
+            'is_read, created_at, sender_type, sender_name',
+          )
+          .eq('property_id', _propertyId)
+          .order('created_at', ascending: false);
+
+      if (!mounted) return;
+
+      setState(() {
+        _notifications = List<Map<String, dynamic>>.from(response);
+        _loading = false;
+      });
+    } catch (e) {
+      debugPrint('TENANT NOTIFICATIONS LOAD ERROR: $e');
+
+      if (!mounted) return;
+
+      setState(() => _loading = false);
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not load notifications: $e')),
+      );
+    }
+  }
+
+  Future<void> _createNotification() async {
+    final titleController = TextEditingController();
+    final messageController = TextEditingController();
+
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          title: const Text('Add Notification'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: titleController,
+                  decoration: const InputDecoration(
+                    labelText: 'Title',
+                    hintText: 'e.g. Water interruption',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                TextField(
+                  controller: messageController,
+                  maxLines: 4,
+                  decoration: const InputDecoration(
+                    labelText: 'Message',
+                    hintText: 'Write your notification...',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () {
+                if (titleController.text.trim().isEmpty ||
+                    messageController.text.trim().isEmpty) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Enter both a title and message.'),
+                    ),
+                  );
+                  return;
+                }
+
+                Navigator.pop(dialogContext, true);
+              },
+              child: const Text('Post Notification'),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (result != true) {
+      titleController.dispose();
+      messageController.dispose();
+      return;
+    }
+
+    if (_propertyId.isEmpty || _tenantId.isEmpty) {
+      titleController.dispose();
+      messageController.dispose();
+
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Your apartment information is missing.')),
+      );
+      return;
+    }
+
+    try {
+      await OpenNestStore.supabase.from('notifications').insert({
+        'user_id': OpenNestStore.supabase.auth.currentUser?.id,
+        'property_id': _propertyId,
+        'title': titleController.text.trim(),
+        'message': messageController.text.trim(),
+        'type': 'general',
+        'is_read': false,
+        'sender_type': 'tenant',
+        'sender_name':
+            widget.tenantProfile['full_name']?.toString() ??
+            widget.tenantProfile['name']?.toString() ??
+            'Tenant',
+      });
+
+      titleController.dispose();
+      messageController.dispose();
+
+      await _loadNotifications();
+
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Notification posted. Everyone in your apartment can see it.',
+          ),
+        ),
+      );
+    } catch (e) {
+      titleController.dispose();
+      messageController.dispose();
+
+      debugPrint('TENANT NOTIFICATION CREATE ERROR: $e');
+
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not create notification: $e')),
+      );
+    }
+  }
+
+  String _formatDate(dynamic value) {
+    if (value == null) return '';
+
+    final date = DateTime.tryParse(value.toString());
+
+    if (date == null) return value.toString();
+
+    return '${date.day.toString().padLeft(2, '0')}/'
+        '${date.month.toString().padLeft(2, '0')}/'
+        '${date.year} '
+        '${date.hour.toString().padLeft(2, '0')}:'
+        '${date.minute.toString().padLeft(2, '0')}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text(
+          'Notifications',
+          style: TextStyle(fontWeight: FontWeight.bold),
+        ),
+        actions: [
+          IconButton(
+            tooltip: 'Refresh',
+            icon: const Icon(Icons.refresh),
+            onPressed: _loadNotifications,
+          ),
+        ],
+      ),
+
+      floatingActionButton: FloatingActionButton.extended(
+        heroTag: 'notifications_add',
+        onPressed: _createNotification,
+        icon: const Icon(Icons.add),
+        label: const Text('Add Notification'),
+      ),
+
+      body: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : RefreshIndicator(
+              onRefresh: _loadNotifications,
+              child: ListView(
+                padding: const EdgeInsets.all(18),
+                children: [
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Row(
+                        children: [
+                          const CircleAvatar(
+                            child: Icon(Icons.campaign_outlined),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Apartment Notifications',
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 16,
+                                  ),
+                                ),
+                                const SizedBox(height: 5),
+                                Text(
+                                  'Tenants and landlords can post important '
+                                  'updates. Everyone in this apartment can '
+                                  'see them.',
+                                  style: TextStyle(
+                                    color: Colors.grey.shade600,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+
+                  const SizedBox(height: 22),
+
+                  const Text(
+                    'Recent Notifications',
+                    style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold),
+                  ),
+
+                  const SizedBox(height: 12),
+
+                  if (_notifications.isEmpty)
+                    Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(28),
+                        child: Column(
+                          children: [
+                            Icon(
+                              Icons.notifications_none_outlined,
+                              size: 55,
+                              color: Colors.grey.shade500,
+                            ),
+                            const SizedBox(height: 12),
+                            const Text(
+                              'No notifications yet',
+                              style: TextStyle(
+                                fontSize: 17,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              'Be the first to post an important update '
+                              'for your apartment.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(color: Colors.grey.shade600),
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
+                  else
+                    ..._notifications.map((notification) {
+                      final title = notification['title']?.toString() ?? '';
+                      final message = notification['message']?.toString() ?? '';
+                      final createdAt = notification['created_at'];
+
+                      final isMine =
+                          notification['user_id']?.toString() ==
+                          OpenNestStore.supabase.auth.currentUser?.id;
+
+                      return Card(
+                        margin: const EdgeInsets.only(bottom: 10),
+                        child: ListTile(
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 8,
+                          ),
+                          leading: const CircleAvatar(
+                            child: Icon(Icons.notifications_outlined),
+                          ),
+                          title: Text(
+                            title,
+                            style: const TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                          subtitle: Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(message),
+                                const SizedBox(height: 7),
+                                Text(
+                                  '${isMine ? 'You' : 'Apartment member'}'
+                                  ' • ${_formatDate(createdAt)}',
+                                  style: TextStyle(
+                                    color: Colors.grey.shade600,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    }),
+                ],
+              ),
+            ),
+    );
+  }
+}
+
+class TenantsPage extends StatefulWidget {
+  const TenantsPage({super.key});
+
+  @override
+  State<TenantsPage> createState() => _TenantsPageState();
+}
+
+class _TenantsPageState extends State<TenantsPage> {
+  String searchQuery = '';
+
+  final List<Tenant> tenants = [];
+
+  bool _loadingTenants = true;
+  String? _tenantLoadError;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadTenants();
+  }
+
+  Future<void> _loadTenants() async {
+    try {
+      final currentUser = OpenNestStore.supabase.auth.currentUser;
+
+      if (currentUser == null) {
+        debugPrint('TENANTS: skipped because there is no authenticated user.');
+        return;
+      }
+
+      final profile = await OpenNestStore.supabase
+          .from('profiles')
+          .select('role')
+          .eq('id', currentUser.id)
+          .maybeSingle();
+
+      final role = profile?['role']?.toString().toLowerCase().trim() ?? '';
+
+      if (role != 'owner') {
+        debugPrint(
+          'TENANTS: skipped because role=$role '
+          '(user=${currentUser.id})',
+        );
+        return;
+      }
+
+      if (mounted) {
+        setState(() {
+          _loadingTenants = true;
+          _tenantLoadError = null;
+        });
+      }
+
+      // Get only properties belonging to the logged-in apartment owner.
+      final propertyRows = await OpenNestStore.supabase
+          .from('properties')
+          .select('id')
+          .eq('owner_id', currentUser.id);
+
+      final propertyIds = propertyRows
+          .map((row) => row['id']?.toString())
+          .whereType<String>()
+          .where((id) => id.isNotEmpty)
+          .toList();
+
+      // This owner has no properties, so there cannot be any tenants.
+      if (propertyIds.isEmpty) {
+        if (!mounted) return;
+
+        setState(() {
+          tenants.clear();
+          _loadingTenants = false;
+        });
+
+        debugPrint('TENANTS: Owner has no properties.');
+        return;
+      }
+
+      debugPrint(
+        'TENANTS: Loading tenants for ${propertyIds.length} owner properties.',
+      );
+
+      final response = await OpenNestStore.supabase
+          .from('tenants')
+          .select('''
+            id,
+            booking_request_id,
+            property_id,
+            unit_id,
+            full_name,
+            email,
+            phone,
+            account_status,
+            move_in_date,
+            units (
+              unit_number,
+              monthly_rent
+            )
+          ''')
+          .inFilter('property_id', propertyIds)
+          .order('created_at', ascending: false);
+
+      final loadedTenants = <Tenant>[];
+
+      for (final row in response) {
+        // Keep legacy rows with a null status visible, but never show an
+        // inactive tenant whose login/account has been closed.
+        if (!isVisibleTenantAccountStatus(row['account_status'])) {
+          continue;
+        }
+
+        final unit = row['units'];
+
+        String unitNumber = '';
+        String rent = 'KSh 0';
+
+        if (unit is Map) {
+          unitNumber = unit['unit_number']?.toString() ?? '';
+
+          final monthlyRent = unit['monthly_rent'];
+
+          if (monthlyRent != null) {
+            rent = 'KSh $monthlyRent';
+          }
+        }
+
+        loadedTenants.add(
+          Tenant(
+            id: row['id']?.toString() ?? '',
+            bookingRequestId: row['booking_request_id']?.toString() ?? '',
+            propertyId: row['property_id']?.toString() ?? '',
+            unitId: row['unit_id']?.toString() ?? '',
+            name: row['full_name']?.toString() ?? '',
+            email: row['email']?.toString() ?? '',
+            phone: row['phone']?.toString() ?? '',
+            apartment: unitNumber,
+            rent: rent,
+            paymentStatus: 'Pending',
+            accountStatus: row['account_status']?.toString() ?? 'active',
+            moveInDate: row['move_in_date'] == null
+                ? null
+                : DateTime.tryParse(row['move_in_date'].toString()),
+          ),
+        );
+      }
+
+      if (!mounted) return;
+
+      setState(() {
+        tenants
+          ..clear()
+          ..addAll(loadedTenants);
+        _loadingTenants = false;
+      });
+
+      debugPrint('TENANTS: Loaded ${loadedTenants.length} tenants.');
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        _loadingTenants = false;
+        _tenantLoadError = e.toString();
+      });
+
+      debugPrint('Supabase tenant load failed: $e');
+    }
+  }
+
+  List<Tenant> get filteredTenants {
+    final query = searchQuery.toLowerCase();
+
+    return tenants.where((tenant) {
+      return tenant.name.toLowerCase().contains(query) ||
+          tenant.apartment.toLowerCase().contains(query) ||
+          tenant.phone.contains(query);
+    }).toList();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text(
+          'Tenants',
+          style: TextStyle(fontWeight: FontWeight.bold),
+        ),
+        actions: [
+          IconButton(
+            onPressed: () {},
+            icon: const Icon(Icons.notifications_none),
+          ),
+        ],
+      ),
+
+      body: Column(
+        children: [
+          // Search
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+            child: TextField(
+              onChanged: (value) {
+                setState(() {
+                  searchQuery = value;
+                });
+              },
+              decoration: InputDecoration(
+                hintText: 'Search tenants...',
+                prefixIcon: const Icon(Icons.search),
+                suffixIcon: searchQuery.isNotEmpty
+                    ? IconButton(
+                        onPressed: () {
+                          setState(() {
+                            searchQuery = '';
+                          });
+                        },
+                        icon: const Icon(Icons.clear),
+                      )
+                    : null,
+                filled: true,
+                fillColor: Colors.white,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  borderSide: BorderSide.none,
+                ),
+              ),
+            ),
+          ),
+
+          // Summary
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: [
+                _summaryItem(
+                  'Tenants',
+                  tenants.length.toString(),
+                  Icons.people,
+                ),
+                const SizedBox(width: 10),
+                _summaryItem(
+                  'Paid',
+                  tenants
+                      .where((t) => t.paymentStatus == 'Paid')
+                      .length
+                      .toString(),
+                  Icons.check_circle,
+                ),
+                const SizedBox(width: 10),
+                _summaryItem(
+                  'Pending',
+                  tenants
+                      .where((t) => t.paymentStatus != 'Paid')
+                      .length
+                      .toString(),
+                  Icons.warning,
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 12),
+
+          Expanded(
+            child: _loadingTenants
+                ? const Center(child: CircularProgressIndicator())
+                : _tenantLoadError != null
+                ? Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.cloud_off,
+                            size: 56,
+                            color: Colors.grey.shade500,
+                          ),
+                          const SizedBox(height: 12),
+                          const Text(
+                            'Could not load tenants',
+                            style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            _tenantLoadError!,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: Colors.grey.shade600,
+                              fontSize: 12,
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+                          FilledButton.icon(
+                            onPressed: _loadTenants,
+                            icon: const Icon(Icons.refresh),
+                            label: const Text('Retry'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  )
+                : filteredTenants.isEmpty
+                ? _emptyState()
+                : RefreshIndicator(
+                    onRefresh: _loadTenants,
+                    child: ListView.builder(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 100),
+                      itemCount: filteredTenants.length,
+                      itemBuilder: (context, index) {
+                        return _tenantCard(filteredTenants[index]);
+                      },
+                    ),
+                  ),
+          ),
+        ],
+      ),
+
+      floatingActionButton: FloatingActionButton.extended(
+        heroTag: 'tenants_add',
+        onPressed: _showAddTenantDialog,
+        icon: const Icon(Icons.person_add),
+        label: const Text('Add Tenant'),
+      ),
+    );
+  }
+
+  Widget _summaryItem(String title, String value, IconData icon) {
+    return Expanded(
+      child: Card(
+        elevation: 0,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
+          child: Column(
+            children: [
+              Icon(icon, size: 20),
+              const SizedBox(height: 5),
+              Text(
+                value,
+                style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              Text(
+                title,
+                style: TextStyle(fontSize: 10, color: Colors.grey.shade600),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _tenantCard(Tenant tenant) {
+    return Card(
+      elevation: 0,
+      margin: const EdgeInsets.only(bottom: 10),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: () => _showTenantDetails(tenant),
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Row(
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: Image.asset(
+                  'assets/jumaa_house_icon.png',
+                  width: 58,
+                  height: 58,
+                  fit: BoxFit.cover,
+                ),
+              ),
+
+              const SizedBox(width: 12),
+
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      tenant.name,
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+
+                    const SizedBox(height: 4),
+
+                    Row(
+                      children: [
+                        const Icon(Icons.apartment, size: 14),
+                        const SizedBox(width: 4),
+                        Text(
+                          tenant.apartment,
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: Colors.grey.shade600,
+                          ),
+                        ),
+                      ],
+                    ),
+
+                    const SizedBox(height: 3),
+
+                    Text(
+                      tenant.phone,
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: Colors.grey.shade600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  _paymentBadge(tenant.paymentStatus),
+                  const SizedBox(height: 6),
+                  Text(
+                    tenant.rent,
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _paymentBadge(String status) {
+    Color color;
+
+    switch (status) {
+      case 'Paid':
+        color = Colors.green;
+        break;
+      case 'Pending':
+        color = Colors.orange;
+        break;
+      case 'Overdue':
+        color = Colors.red;
+        break;
+      default:
+        color = Colors.grey;
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Text(
+        status,
+        style: TextStyle(
+          fontSize: 9,
+          fontWeight: FontWeight.bold,
+          color: color,
+        ),
+      ),
+    );
+  }
+
+  void _showTenantDetails(Tenant tenant) {
+    showModalBottomSheet(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) {
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(20, 5, 20, 30),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  CircleAvatar(
+                    radius: 30,
+                    child: Text(
+                      tenant.name[0].toUpperCase(),
+                      style: const TextStyle(
+                        fontSize: 22,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+
+                  const SizedBox(width: 12),
+
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        tenant.name,
+                        style: const TextStyle(
+                          fontSize: 19,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      Text(
+                        tenant.phone,
+                        style: TextStyle(color: Colors.grey.shade600),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+
+              const SizedBox(height: 22),
+
+              _tenantDetailRow(Icons.apartment, 'Apartment', tenant.apartment),
+
+              _tenantDetailRow(Icons.payments, 'Monthly Rent', tenant.rent),
+
+              _tenantDetailRow(
+                Icons.account_balance_wallet,
+                'Payment Status',
+                tenant.paymentStatus,
+              ),
+
+              const SizedBox(height: 12),
+
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: () {
+                    Navigator.pop(sheetContext);
+                    _editTenantDialog(tenant);
+                  },
+                  icon: const Icon(Icons.edit),
+                  label: const Text('Edit Tenant'),
+                ),
+              ),
+
+              const SizedBox(height: 10),
+
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: Colors.red,
+                    side: const BorderSide(color: Colors.red),
+                  ),
+                  onPressed: () {
+                    Navigator.pop(sheetContext);
+                    _deleteTenant(tenant);
+                  },
+                  icon: const Icon(Icons.delete_outline),
+                  label: const Text('Delete Tenant'),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _deleteTenant(Tenant tenant) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          title: const Text('Delete Tenant?'),
+          content: Text(
+            'Are you sure you want to permanently delete '
+            '${tenant.name}?\n\n'
+            'This will remove the tenant from this owner account '
+            'and delete their JUMAA account access.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('CANCEL'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: Colors.red),
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('DELETE'),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (confirmed != true || !mounted) {
+      return;
+    }
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Deleting tenant...'),
+        duration: Duration(seconds: 2),
+      ),
+    );
+
+    try {
+      final response = await OpenNestStore.supabase.functions.invoke(
+        'delete-tenant-account',
+        body: {'tenant_id': tenant.id, 'email': tenant.email},
+      );
+
+      final data = response.data;
+
+      if (response.status != 200 || data is! Map || data['success'] != true) {
+        throw Exception(
+          data is Map && data['error'] != null
+              ? data['error'].toString()
+              : 'Tenant could not be deleted.',
+        );
+      }
+
+      // Remove it immediately from the current owner's screen.
+      if (!mounted) return;
+
+      setState(() {
+        tenants.removeWhere((item) => item.id == tenant.id);
+      });
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('${tenant.name} deleted successfully.'),
+          backgroundColor: Colors.green,
+        ),
+      );
+
+      // Re-sync from Supabase so it cannot return after refresh.
+      await _loadTenants();
+    } catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Failed to delete tenant: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
+  Widget _tenantDetailRow(IconData icon, String title, String value) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 14),
+      child: Row(
+        children: [
+          Icon(icon, size: 20),
+          const SizedBox(width: 12),
+          Text(title, style: TextStyle(color: Colors.grey.shade600)),
+          const Spacer(),
+          Text(value, style: const TextStyle(fontWeight: FontWeight.w600)),
+        ],
+      ),
+    );
+  }
+
+  void _showAddTenantDialog() {
+    final nameController = TextEditingController();
+    final emailController = TextEditingController();
+    final phoneController = TextEditingController();
+    final apartmentController = TextEditingController();
+
+    showDialog(
+      context: context,
+      builder: (dialogContext) {
+        bool saving = false;
+
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            return AlertDialog(
+              title: const Text('Add Tenant'),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextField(
+                      controller: nameController,
+                      decoration: const InputDecoration(
+                        labelText: 'Full name',
+                        prefixIcon: Icon(Icons.person),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: emailController,
+                      keyboardType: TextInputType.emailAddress,
+                      decoration: const InputDecoration(
+                        labelText: 'Email',
+                        prefixIcon: Icon(Icons.email_outlined),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: phoneController,
+                      keyboardType: TextInputType.phone,
+                      decoration: const InputDecoration(
+                        labelText: 'Phone number',
+                        prefixIcon: Icon(Icons.phone),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: apartmentController,
+                      decoration: const InputDecoration(
+                        labelText: 'Unit number',
+                        prefixIcon: Icon(Icons.apartment),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: saving ? null : () => Navigator.pop(dialogContext),
+                  child: const Text('Cancel'),
+                ),
+                FilledButton(
+                  onPressed: saving
+                      ? null
+                      : () async {
+                          final name = nameController.text.trim();
+                          final email = emailController.text.trim();
+                          final phone = phoneController.text.trim();
+                          final unitNumber = apartmentController.text
+                              .trim()
+                              .toUpperCase();
+
+                          if (name.isEmpty ||
+                              email.isEmpty ||
+                              phone.isEmpty ||
+                              unitNumber.isEmpty) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                  'Please fill in all tenant details.',
+                                ),
+                              ),
+                            );
+                            return;
+                          }
+
+                          setDialogState(() {
+                            saving = true;
+                          });
+
+                          try {
+                            final unitResponse = await OpenNestStore.supabase
+                                .from('units')
+                                .select(
+                                  'id, property_id, monthly_rent, unit_number',
+                                )
+                                .eq('unit_number', unitNumber)
+                                .maybeSingle();
+
+                            if (unitResponse == null) {
+                              throw Exception(
+                                'Unit $unitNumber was not found.',
+                              );
+                            }
+
+                            final unitId = unitResponse['id']?.toString() ?? '';
+                            final propertyId =
+                                unitResponse['property_id']?.toString() ?? '';
+                            final monthlyRent = unitResponse['monthly_rent'];
+
+                            if (unitId.isEmpty || propertyId.isEmpty) {
+                              throw Exception(
+                                'The selected unit is missing property information.',
+                              );
+                            }
+
+                            final tenantResponse = await OpenNestStore.supabase
+                                .from('tenants')
+                                .insert({
+                                  'property_id': propertyId,
+                                  'unit_id': unitId,
+                                  'full_name': name,
+                                  'email': email,
+                                  'phone': phone,
+                                  'account_status': 'active',
+                                })
+                                .select()
+                                .single();
+
+                            final tenantId =
+                                tenantResponse['id']?.toString() ?? '';
+
+                            if (tenantId.isEmpty) {
+                              throw Exception(
+                                'Tenant was created but no tenant ID was returned.',
+                              );
+                            }
+
+                            // Create the tenant's Supabase Auth account,
+                            // tenant profile and send login credentials.
+                            final accountResponse = await OpenNestStore
+                                .supabase
+                                .functions
+                                .invoke(
+                                  'create-tenant-account',
+                                  body: {
+                                    'tenant_id': tenantId,
+                                    'full_name': name,
+                                    'email': email,
+                                    'phone': phone,
+                                    'apartment': unitNumber,
+                                  },
+                                );
+
+                            final accountData = accountResponse.data;
+
+                            if (accountResponse.status != 200) {
+                              String accountError =
+                                  'Tenant account could not be created.';
+
+                              if (accountData is Map &&
+                                  accountData['error'] != null) {
+                                accountError = accountData['error'].toString();
+                              }
+
+                              throw Exception(accountError);
+                            }
+
+                            if (accountData is Map &&
+                                accountData['email_sent'] == false) {
+                              throw Exception(
+                                'Tenant account was created, but the invitation email could not be sent.',
+                              );
+                            }
+
+                            final tenant = Tenant(
+                              id: tenantResponse['id']?.toString() ?? '',
+                              bookingRequestId:
+                                  tenantResponse['booking_request_id']
+                                      ?.toString() ??
+                                  '',
+                              propertyId: propertyId,
+                              unitId: unitId,
+                              name:
+                                  tenantResponse['full_name']?.toString() ??
+                                  name,
+                              email:
+                                  tenantResponse['email']?.toString() ?? email,
+                              phone:
+                                  tenantResponse['phone']?.toString() ?? phone,
+                              apartment: unitNumber,
+                              rent: 'KSh ${monthlyRent ?? 0}',
+                              paymentStatus: 'Pending',
+                              accountStatus:
+                                  tenantResponse['account_status']
+                                      ?.toString() ??
+                                  'active',
+                              moveInDate: tenantResponse['move_in_date'] == null
+                                  ? null
+                                  : DateTime.tryParse(
+                                      tenantResponse['move_in_date'].toString(),
+                                    ),
+                            );
+
+                            if (!mounted) return;
+
+                            setState(() {
+                              tenants.add(tenant);
+                            });
+
+                            if (!dialogContext.mounted) return;
+
+                            Navigator.pop(dialogContext);
+
+                            if (!dialogContext.mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Tenant added successfully.'),
+                              ),
+                            );
+                          } catch (e) {
+                            if (!mounted) return;
+
+                            setDialogState(() {
+                              saving = false;
+                            });
+
+                            if (!mounted) return;
+
+                            if (!dialogContext.mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text('Could not add tenant: $e'),
+                              ),
+                            );
+                          }
+                        },
+                  child: saving
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Text('Add Tenant'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  void _editTenantDialog(Tenant tenant) {
+    final nameController = TextEditingController(text: tenant.name);
+    final phoneController = TextEditingController(text: tenant.phone);
+    final apartmentController = TextEditingController(text: tenant.apartment);
+    final rentController = TextEditingController(
+      text: tenant.rent.replaceAll('KSh ', '').replaceAll(',', ''),
+    );
+
+    String status = tenant.paymentStatus;
+
+    showDialog(
+      context: context,
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            return AlertDialog(
+              title: const Text('Edit Tenant'),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextField(
+                      controller: nameController,
+                      decoration: const InputDecoration(labelText: 'Full name'),
+                    ),
+                    TextField(
+                      controller: phoneController,
+                      decoration: const InputDecoration(labelText: 'Phone'),
+                    ),
+                    TextField(
+                      controller: apartmentController,
+                      decoration: const InputDecoration(labelText: 'Apartment'),
+                    ),
+                    TextField(
+                      controller: rentController,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: 'Monthly rent',
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String>(
+                      initialValue: status,
+                      decoration: const InputDecoration(
+                        labelText: 'Payment status',
+                      ),
+                      items: const [
+                        DropdownMenuItem(value: 'Paid', child: Text('Paid')),
+                        DropdownMenuItem(
+                          value: 'Pending',
+                          child: Text('Pending'),
+                        ),
+                        DropdownMenuItem(
+                          value: 'Overdue',
+                          child: Text('Overdue'),
+                        ),
+                      ],
+                      onChanged: (value) {
+                        if (value != null) {
+                          setDialogState(() {
+                            status = value;
+                          });
+                        }
+                      },
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () {
+                    Navigator.pop(dialogContext);
+                  },
+                  child: const Text('Cancel'),
+                ),
+                FilledButton(
+                  onPressed: () {
+                    setState(() {
+                      tenant.name = nameController.text.trim();
+                      tenant.phone = phoneController.text.trim();
+                      tenant.apartment = apartmentController.text
+                          .trim()
+                          .toUpperCase();
+                      tenant.rent = 'KSh ${rentController.text.trim()}';
+                      tenant.paymentStatus = status;
+                    });
+
+                    Navigator.pop(dialogContext);
+                  },
+                  child: const Text('Save'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _emptyState() {
+    return Center(
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(Icons.people_outline, size: 65, color: Colors.grey.shade400),
+          const SizedBox(height: 15),
+          const Text(
+            'No tenants found',
+            style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
           ),
         ],
       ),
@@ -8102,21 +14846,16 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
     final location = _selectedArea!;
     final units = int.parse(_unitsController.text.trim());
     final address = _addressController.text.trim();
-    final unitRents = await showUnitRentEntryDialog(
-      context,
-      unitCount: units,
-    );
-    if (unitRents == null || !mounted) return;
 
     setState(() {
       _isSaving = true;
     });
 
     try {
-      final insertedResponse = await OpenNestStore.supabase.rpc(
-        'create_owner_property_with_units',
-        params: {
-          'p_property': {
+      final inserted = await OpenNestStore.supabase
+          .from('properties')
+          .insert({
+            'owner_id': user.id,
             'name': propertyName,
             'county': _selectedCounty!,
             'subcounty': _selectedSubcounty!,
@@ -8130,11 +14869,9 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
             'mpesa_paybill_number': '',
             'mpesa_account_number': '',
             'payments_enabled': false,
-          },
-          'p_unit_rents': unitRents,
-        },
-      );
-      final inserted = Map<String, dynamic>.from(insertedResponse as Map);
+          })
+          .select()
+          .single();
 
       await OpenNestStore.loadOwnerPropertiesFromSupabase();
 
@@ -8149,7 +14886,7 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
               propertyName: propertyName,
               number: i.toString(),
               type: 'Apartment',
-              rent: unitRents[i - 1].toString(),
+              rent: '0',
               status: 'Vacant',
               location: location,
               description: '',
@@ -8383,14 +15120,6 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
             ),
 
             const SizedBox(height: 14),
-
-            const Padding(
-              padding: EdgeInsets.only(top: 8, bottom: 12),
-              child: Text(
-                'You will enter the monthly rent for each unit before this property is saved. Vacant units are included in your subscription calculation.',
-                style: TextStyle(fontSize: 12, color: Colors.grey),
-              ),
-            ),
 
             TextFormField(
               controller: _addressController,
@@ -9036,13 +15765,6 @@ class _RegisterApartmentPageState extends State<RegisterApartmentPage> {
       return;
     }
 
-    final numberOfUnits = int.tryParse(_unitsController.text.trim()) ?? 0;
-    final unitRents = await showUnitRentEntryDialog(
-      context,
-      unitCount: numberOfUnits,
-    );
-    if (unitRents == null || !mounted) return;
-
     final ownerName = _ownerNameController.text.trim();
     final email = _emailController.text.trim().toLowerCase();
     final phone = _phoneController.text.trim();
@@ -9119,10 +15841,10 @@ class _RegisterApartmentPageState extends State<RegisterApartmentPage> {
       // ----------------------------------------------------------
       debugPrint('PROPERTY INSERT: START');
 
-      final insertedPropertyResponse = await OpenNestStore.supabase.rpc(
-        'create_owner_property_with_units',
-        params: {
-          'p_property': {
+      final insertedProperty = await OpenNestStore.supabase
+          .from('properties')
+          .insert({
+            'owner_id': user.id,
             'name': propertyName,
             'county': _selectedCounty!,
             'subcounty': _selectedSubcounty!,
@@ -9136,12 +15858,9 @@ class _RegisterApartmentPageState extends State<RegisterApartmentPage> {
             'mpesa_paybill_number': '',
             'mpesa_account_number': '',
             'payments_enabled': false,
-          },
-          'p_unit_rents': unitRents,
-        },
-      );
-      final insertedProperty =
-          Map<String, dynamic>.from(insertedPropertyResponse as Map);
+          })
+          .select()
+          .single();
 
       debugPrint('PROPERTY INSERT: SUCCESS');
       debugPrint('PROPERTY INSERT RESULT: $insertedProperty');
@@ -9149,12 +15868,26 @@ class _RegisterApartmentPageState extends State<RegisterApartmentPage> {
       debugPrint('REGISTRATION STEP 3: Property created');
 
       // ----------------------------------------------------------
-      // 4. The property and all individually priced units were created
-      //    atomically by create_owner_property_with_units.
+      // 4. Create the requested units in Supabase.
       // ----------------------------------------------------------
+      final numberOfUnits = int.tryParse(_unitsController.text.trim()) ?? 0;
+
       final propertyId = insertedProperty['id']?.toString() ?? '';
-      if (propertyId.isEmpty) {
-        throw Exception('The property was created without a valid identifier.');
+
+      if (propertyId.isNotEmpty && numberOfUnits > 0) {
+        final unitRows = List.generate(
+          numberOfUnits,
+          (index) => {
+            'property_id': propertyId,
+            'unit_number': '${index + 1}',
+            'unit_type': 'Apartment',
+            'description': '',
+            'monthly_rent': 0,
+            'status': 'vacant',
+          },
+        );
+
+        await OpenNestStore.supabase.from('units').insert(unitRows);
       }
 
       // ----------------------------------------------------------
@@ -9685,20 +16418,12 @@ class _RegisterApartmentPageState extends State<RegisterApartmentPage> {
                   return 'Enter number of units';
                 }
 
-                final count = int.tryParse(value.trim());
-                if (count == null || count < 1 || count > 500) {
-                  return 'Enter a number between 1 and 500';
+                if (int.tryParse(value) == null) {
+                  return 'Enter a valid number';
                 }
 
                 return null;
               },
-            ),
-            const Padding(
-              padding: EdgeInsets.only(top: 8, bottom: 12),
-              child: Text(
-                'Before creating your account, enter the monthly rent for each unit separately. Vacant units are included in the subscription calculation.',
-                style: TextStyle(fontSize: 12, color: Colors.grey),
-              ),
             ),
 
             _field(
