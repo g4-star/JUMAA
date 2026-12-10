@@ -494,6 +494,13 @@ for each row execute function public.sync_jumaa_owner_subscription_trigger();
 drop trigger if exists jumaa_create_property_subscription on public.properties;
 drop trigger if exists jumaa_sync_subscription_units on public.units;
 
+-- Disable client-side mutation of legacy property subscription credit after
+-- the owner-level cutover. Historical rows remain readable for audit/review.
+revoke all on function public.apply_jumaa_subscription_credit(uuid)
+  from public, anon, authenticated;
+revoke all on function public.review_jumaa_legacy_subscription_credit(uuid, numeric, text)
+  from public, anon, authenticated;
+
 -- Backfill one combined account per current property owner. Legacy property
 -- subscriptions and payment history remain untouched and queryable.
 do $
