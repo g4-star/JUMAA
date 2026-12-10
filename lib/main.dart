@@ -37,6 +37,8 @@ import 'screens/jumaa_owner/jumaa_owner_dashboard.dart';
 import 'screens/jumaa_owner/owner_rent_collection_page.dart';
 import 'services/booking_service.dart';
 import 'services/notification_service.dart';
+import 'services/account_theme_preferences.dart';
+import 'utils/tenant_account_status.dart';
 import 'services/jumaa_permission_service.dart';
 import 'screens/jumaa_permissions_page.dart';
 import 'firebase_options.dart';
@@ -277,36 +279,49 @@ class ApartmentApp extends StatefulWidget {
 
 class _ApartmentAppState extends State<ApartmentApp> {
   ThemeMode _themeMode = ThemeMode.light;
+  String? _themeUserId;
+  int _themeLoadGeneration = 0;
+
+  final AccountThemePreferences _themePreferences =
+      const AccountThemePreferences();
 
   StreamSubscription<AuthState>? _authSubscription;
-
-  String _themePreferenceKey(String userId) {
-    return 'jumaa_dark_mode_$userId';
-  }
 
   @override
   void initState() {
     super.initState();
 
-    _authSubscription = Supabase.instance.client.auth.onAuthStateChange
-        .listen((_) {
-      _loadThemeMode();
+    final client = Supabase.instance.client;
+    _themeUserId = client.auth.currentUser?.id;
+
+    _authSubscription = client.auth.onAuthStateChange.listen((_) {
+      final nextUserId = client.auth.currentUser?.id;
+      if (nextUserId == _themeUserId) return;
+
+      // Never carry the previous account's appearance into a new session.
+      _themeUserId = nextUserId;
+      _themeLoadGeneration++;
+      if (mounted) {
+        setState(() {
+          _themeMode = ThemeMode.light;
+        });
+      }
+      _loadThemeMode(nextUserId);
     });
 
-    _loadThemeMode();
+    _loadThemeMode(_themeUserId);
   }
 
-  Future<void> _loadThemeMode() async {
-    final client = Supabase.instance.client;
-    final userId = client.auth.currentUser?.id;
-
-    final prefs = await SharedPreferences.getInstance();
-
+  Future<void> _loadThemeMode(String? userId) async {
+    final generation = ++_themeLoadGeneration;
     final enabled = userId == null
         ? false
-        : prefs.getBool(_themePreferenceKey(userId)) ?? false;
+        : await _themePreferences.load(userId);
 
-    if (!mounted || client.auth.currentUser?.id != userId) {
+    if (!mounted ||
+        generation != _themeLoadGeneration ||
+        _themeUserId != userId ||
+        Supabase.instance.client.auth.currentUser?.id != userId) {
       return;
     }
 
@@ -321,20 +336,20 @@ class _ApartmentAppState extends State<ApartmentApp> {
 
     if (userId == null) return;
 
-    final prefs = await SharedPreferences.getInstance();
-
-    await prefs.setBool(
-      _themePreferenceKey(userId),
-      enabled,
-    );
-
-    if (!mounted || client.auth.currentUser?.id != userId) {
-      return;
-    }
-
+    // Apply immediately so the switch never waits for disk I/O.
+    _themeUserId = userId;
+    _themeLoadGeneration++;
     setState(() {
       _themeMode = enabled ? ThemeMode.dark : ThemeMode.light;
     });
+
+    try {
+      // The preference key includes this authenticated user's ID. A setting
+      // changed by one owner cannot overwrite another owner's preference.
+      await _themePreferences.save(userId, enabled);
+    } catch (error) {
+      debugPrint('DARK MODE: Could not persist account preference: $error');
+    }
   }
 
   @override
@@ -10505,11 +10520,45 @@ class _TenantsPageState extends State<TenantsPage> {
 
   bool _loadingTenants = true;
   String? _tenantLoadError;
+  RealtimeChannel? _tenantChangesChannel;
 
   @override
   void initState() {
     super.initState();
+    _subscribeToTenantChanges();
     _loadTenants();
+  }
+
+  void _subscribeToTenantChanges() {
+    final userId = OpenNestStore.supabase.auth.currentUser?.id;
+    if (userId == null) return;
+
+    _tenantChangesChannel = OpenNestStore.supabase
+        .channel('owner_tenants_$userId')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.update,
+          schema: 'public',
+          table: 'tenants',
+          callback: (payload) {
+            final status = payload.newRecord['account_status']
+                ?.toString()
+                .trim()
+                .toLowerCase();
+            if (status == 'inactive') {
+              unawaited(_loadTenants());
+            }
+          },
+        )
+        .subscribe();
+  }
+
+  @override
+  void dispose() {
+    final channel = _tenantChangesChannel;
+    if (channel != null) {
+      unawaited(OpenNestStore.supabase.removeChannel(channel));
+    }
+    super.dispose();
   }
 
   Future<void> _loadTenants() async {
@@ -10596,6 +10645,12 @@ class _TenantsPageState extends State<TenantsPage> {
       final loadedTenants = <Tenant>[];
 
       for (final row in response) {
+        // Keep legacy rows with a null status visible, but never show an
+        // inactive tenant whose login/account has been closed.
+        if (!isVisibleTenantAccountStatus(row['account_status'])) {
+          continue;
+        }
+
         final unit = row['units'];
 
         String unitNumber = '';
