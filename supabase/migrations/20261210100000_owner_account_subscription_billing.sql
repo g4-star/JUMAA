@@ -998,62 +998,6 @@ begin
 end;
 $$;
 
-create or replace function public.get_jumaa_account_access_state()
-returns jsonb
-language plpgsql
-stable
-security definer
-set search_path = ''
-as $$
-declare
-  v_user uuid := auth.uid();
-  v_role text;
-  v_restricted boolean := false;
-  v_access_until timestamptz;
-  v_owner_id uuid;
-  v_total integer := 0;
-  v_suspended integer := 0;
-begin
-  if v_user is null then raise exception 'Authentication is required.'; end if;
-  select lower(p.role) into v_role from public.profiles p where p.id = v_user;
-
-  if v_role = 'owner' then
-    select (s.status = 'suspended' and (s.temporary_access_until is null or s.temporary_access_until <= now())),
-           s.temporary_access_until
-    into v_restricted, v_access_until
-    from public.owner_subscriptions s where s.owner_id = v_user;
-  elsif v_role = 'tenant' then
-    select p.owner_id into v_owner_id
-    from public.tenants t
-    join public.properties p on p.id = t.property_id
-    where t.auth_user_id = v_user and t.account_status = 'active'
-    limit 1;
-    if v_owner_id is not null then
-      select (s.status = 'suspended' and (s.temporary_access_until is null or s.temporary_access_until <= now())),
-             s.temporary_access_until
-      into v_restricted, v_access_until
-      from public.owner_subscriptions s where s.owner_id = v_owner_id;
-    end if;
-  elsif v_role = 'landlord' then
-    select count(*)::integer,
-           count(*) filter (where s.status = 'suspended'
-             and (s.temporary_access_until is null or s.temporary_access_until <= now()))::integer,
-           max(s.temporary_access_until)
-    into v_total, v_suspended, v_access_until
-    from public.properties p
-    join public.landlords l on l.id = p.landlord_id
-    left join public.owner_subscriptions s on s.owner_id = p.owner_id
-    where l.auth_user_id = v_user or l.id = v_user;
-    v_restricted := v_total > 0 and v_suspended = v_total;
-  end if;
-
-  return jsonb_build_object('role', coalesce(v_role, ''), 'is_restricted', coalesce(v_restricted, false), 'access_until', v_access_until);
-end;
-$$;
-
-revoke all on function public.get_jumaa_account_access_state() from public, anon;
-grant execute on function public.get_jumaa_account_access_state() to authenticated;
-
 create or replace function public.review_jumaa_owner_legacy_credit(
   p_owner_id uuid,
   p_approved_amount numeric,
