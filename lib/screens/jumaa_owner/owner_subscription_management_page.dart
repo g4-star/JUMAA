@@ -16,6 +16,7 @@ class _OwnerSubscriptionManagementPageState
   String? _error;
   List<Map<String, dynamic>> _accounts = [];
   final Map<String, Map<String, dynamic>> _owners = {};
+  final Map<String, double> _legacyCreditPending = {};
 
   @override
   void initState() {
@@ -81,6 +82,7 @@ class _OwnerSubscriptionManagementPageState
           .toSet()
           .toList();
       _owners.clear();
+      _legacyCreditPending.clear();
       if (ownerIds.isNotEmpty) {
         final ownerRows = await _supabase
             .from('profiles')
@@ -89,6 +91,19 @@ class _OwnerSubscriptionManagementPageState
         for (final row in ownerRows) {
           final item = Map<String, dynamic>.from(row);
           _owners[item['id'].toString()] = item;
+        }
+
+        final legacyRows = await _supabase
+            .from('subscriptions')
+            .select('owner_id,legacy_credit_amount,legacy_credit_reviewed_amount')
+            .inFilter('owner_id', ownerIds);
+        for (final row in legacyRows) {
+          final ownerId = row['owner_id']?.toString() ?? '';
+          final legacy = _number(row['legacy_credit_amount']);
+          final reviewed = _number(row['legacy_credit_reviewed_amount']);
+          final pending = (legacy - reviewed).clamp(0, double.infinity).toDouble();
+          _legacyCreditPending[ownerId] =
+              (_legacyCreditPending[ownerId] ?? 0) + pending;
         }
       }
 
@@ -103,6 +118,85 @@ class _OwnerSubscriptionManagementPageState
         _error = error.toString().replaceFirst('Exception: ', '');
         _loading = false;
       });
+    }
+  }
+
+  Future<void> _reviewLegacyCredit(
+    Map<String, dynamic> account,
+    double pending,
+  ) async {
+    final amountController = TextEditingController(text: pending.toStringAsFixed(0));
+    final reasonController = TextEditingController(
+      text: 'Reviewed historical property subscription credit during owner-level billing migration.',
+    );
+    final result = await showDialog<Map<String, String>>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Review historical subscription credit'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('Unreviewed historical credit: ${_money(pending)}'),
+            const SizedBox(height: 12),
+            TextField(
+              controller: amountController,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              decoration: const InputDecoration(
+                labelText: 'Credit to approve (KSh)',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: reasonController,
+              minLines: 2,
+              maxLines: 4,
+              decoration: const InputDecoration(
+                labelText: 'Review reason',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, {
+              'amount': amountController.text.trim(),
+              'reason': reasonController.text.trim(),
+            }),
+            child: const Text('Record review'),
+          ),
+        ],
+      ),
+    );
+    amountController.dispose();
+    reasonController.dispose();
+    if (result == null) return;
+
+    final amount = double.tryParse(result['amount'] ?? '');
+    final reason = result['reason'] ?? '';
+    if (amount == null || amount < 0 || amount > pending || reason.length < 5) {
+      _message('Enter an amount within the pending credit and a reason of at least five characters.', error: true);
+      return;
+    }
+
+    try {
+      await _supabase.rpc(
+        'review_jumaa_legacy_owner_subscription_credit',
+        params: {
+          'p_owner_id': account['owner_id'],
+          'p_approved_amount': amount,
+          'p_reason': reason,
+        },
+      );
+      _message('Historical credit review recorded.');
+      await _load();
+    } catch (error) {
+      _message('Could not review historical credit: $error', error: true);
     }
   }
 
@@ -202,6 +296,7 @@ class _OwnerSubscriptionManagementPageState
     final fee = _number(account['next_monthly_fee']);
     final amountDue = (fee - credit).clamp(0, double.infinity);
     final extensionUntil = account['extension_until'];
+    final legacyPending = _legacyCreditPending[ownerId] ?? 0;
 
     return Card(
       elevation: 0,
@@ -239,8 +334,21 @@ class _OwnerSubscriptionManagementPageState
             _detail('Available subscription credit', _money(credit)),
             _detail('Amount currently to fund', _money(amountDue)),
             _detail('Next renewal date', _date(account['next_payment_at'])),
+            if (legacyPending > 0)
+              _detail('Historical credit awaiting review', _money(legacyPending)),
             if (extensionUntil != null)
               _detail('Temporary access expiry', _date(extensionUntil)),
+            if (legacyPending > 0) ...[
+              const SizedBox(height: 10),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: () => _reviewLegacyCredit(account, legacyPending),
+                  icon: const Icon(Icons.fact_check_outlined),
+                  label: const Text('REVIEW HISTORICAL CREDIT'),
+                ),
+              ),
+            ],
             if (status == 'suspended' || status == 'past_due') ...[
               const SizedBox(height: 12),
               SizedBox(
