@@ -1084,6 +1084,24 @@ $;
 
 -- Keep landlords and tenants able to update their own account settings while
 -- blocking them from modifying another user's record during a restriction.
+drop policy if exists "JUMAA subscription gate landlord insert" on public.landlords;
+create policy "JUMAA subscription gate landlord insert"
+on public.landlords as restrictive for insert to authenticated
+with check (public.jumaa_subscription_writes_allowed());
+drop policy if exists "JUMAA subscription gate landlord delete" on public.landlords;
+create policy "JUMAA subscription gate landlord delete"
+on public.landlords as restrictive for delete to authenticated
+using (public.jumaa_subscription_writes_allowed());
+
+drop policy if exists "JUMAA subscription gate tenant insert" on public.tenants;
+create policy "JUMAA subscription gate tenant insert"
+on public.tenants as restrictive for insert to authenticated
+with check (public.jumaa_subscription_writes_allowed());
+drop policy if exists "JUMAA subscription gate tenant delete" on public.tenants;
+create policy "JUMAA subscription gate tenant delete"
+on public.tenants as restrictive for delete to authenticated
+using (public.jumaa_subscription_writes_allowed());
+
 drop policy if exists "JUMAA subscription gate landlord update" on public.landlords;
 create policy "JUMAA subscription gate landlord update"
 on public.landlords as restrictive for update to authenticated
