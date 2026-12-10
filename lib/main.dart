@@ -4,6 +4,10 @@ import 'dart:convert';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'screens/owner/contact_jumaa_owner_page.dart';
+import 'screens/owner/owner_subscription_page.dart';
+import 'screens/jumaa_owner/jumaa_owner_subscription_requests_page.dart';
+import 'utils/subscription_access_policy.dart';
+import 'widgets/unit_rent_entry_dialog.dart';
 
 import 'package:firebase_core/firebase_core.dart';
 
@@ -286,6 +290,8 @@ class _ApartmentAppState extends State<ApartmentApp> {
       const AccountThemePreferences();
 
   StreamSubscription<AuthState>? _authSubscription;
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+  StreamSubscription<Map<String, dynamic>>? _notificationTapSubscription;
 
   @override
   void initState() {
@@ -310,6 +316,55 @@ class _ApartmentAppState extends State<ApartmentApp> {
     });
 
     _loadThemeMode(_themeUserId);
+
+    _notificationTapSubscription =
+        NotificationService.instance.notificationTapStream.listen(
+      _handleNotificationTap,
+    );
+    final pendingTap =
+        NotificationService.instance.takePendingNotificationTap();
+    if (pendingTap != null) {
+      unawaited(_handleNotificationTap(pendingTap));
+    }
+  }
+
+  Future<void> _handleNotificationTap(Map<String, dynamic> data) async {
+    final screen = data['screen']?.toString();
+    if (screen != 'owner-subscription' &&
+        screen != 'subscription-assistance-requests') {
+      return;
+    }
+
+    final user = Supabase.instance.client.auth.currentUser;
+    if (user == null) return;
+    try {
+      final profile = await Supabase.instance.client
+          .from('profiles')
+          .select('role')
+          .eq('id', user.id)
+          .maybeSingle();
+      final role = profile?['role']?.toString().toLowerCase();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final navigator = _navigatorKey.currentState;
+        if (navigator == null) return;
+        if (screen == 'owner-subscription' && role == 'owner') {
+          navigator.push(
+            MaterialPageRoute(
+              builder: (_) => const OwnerSubscriptionPage(),
+            ),
+          );
+        } else if (screen == 'subscription-assistance-requests' &&
+            role == 'jumaa_owner') {
+          navigator.push(
+            MaterialPageRoute(
+              builder: (_) => const JumaaOwnerSubscriptionRequestsPage(),
+            ),
+          );
+        }
+      });
+    } catch (error) {
+      debugPrint('NOTIFICATION ROUTE: $error');
+    }
   }
 
   Future<void> _loadThemeMode(String? userId) async {
@@ -362,16 +417,21 @@ class _ApartmentAppState extends State<ApartmentApp> {
   @override
   void dispose() {
     _authSubscription?.cancel();
+    _notificationTapSubscription?.cancel();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      navigatorKey: _navigatorKey,
       debugShowCheckedModeBanner: false,
       title: 'JUMAA',
       routes: {
         '/welcome': (_) => const JUMAAWelcomePage(),
+        '/owner-subscription': (_) => const OwnerSubscriptionPage(),
+        '/subscription-assistance-requests': (_) =>
+            const JumaaOwnerSubscriptionRequestsPage(),
       },
       themeMode: _themeMode,
       theme: ThemeData(
