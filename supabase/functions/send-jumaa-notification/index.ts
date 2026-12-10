@@ -474,9 +474,13 @@ Deno.serve(async (req) => {
       const pushResults = [];
       for (const token of tokens) {
         try {
+          const notificationType = String(notification.notification_type ?? "subscription");
           await sendFcmNotification(token.token, title, message, {
-            type: String(notification.notification_type ?? "subscription"),
+            type: notificationType,
             owner_notification_id: String(notification.id),
+            ...(notificationType.startsWith("subscription_")
+              ? { screen: "owner_subscription", action: "pay_now" }
+              : {}),
           });
           pushResults.push({ token_id: token.id, success: true });
         } catch (error) {
@@ -488,10 +492,14 @@ Deno.serve(async (req) => {
       let emailSent = false;
       if (profile?.email) {
         try {
+          const notificationType = String(notification.notification_type ?? "subscription");
+          const actionButton = notificationType.startsWith("subscription_")
+            ? '<p style="margin:24px 0"><a href="jumaa://open/owner-subscription" style="display:inline-block;padding:13px 22px;background:#0B3D2E;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:700">Pay Now</a></p><p>Or open JUMAA and go to Subscriptions.</p>'
+            : '<p>Open JUMAA to review this update.</p>';
           await sendBrevoEmail(
             profile.email,
             title,
-            `<div style="font-family:Arial,sans-serif;line-height:1.6"><h2>${title}</h2><p>Hello ${profile.full_name ?? "Property Owner"},</p><p>${message}</p><p>Open JUMAA to review your property subscription.</p></div>`,
+            `<div style="font-family:Arial,sans-serif;line-height:1.6"><h2>${title}</h2><p>Hello ${profile.full_name ?? "Property Owner"},</p><p>${message}</p>${actionButton}</div>`,
           );
           emailSent = true;
         } catch (error) {
