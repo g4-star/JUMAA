@@ -6936,28 +6936,6 @@ class _ApartmentsPageState extends State<ApartmentsPage> {
           'Find an Apartment',
           style: TextStyle(fontWeight: FontWeight.bold),
         ),
-        actions: [
-          TextButton.icon(
-            onPressed: _accountActionBusy ? null : _handleAccountAction,
-            icon: _accountActionBusy
-                ? const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : Icon(
-                    OpenNestStore.supabase.auth.currentUser == null
-                        ? Icons.login_rounded
-                        : Icons.logout_rounded,
-                  ),
-            label: Text(
-              OpenNestStore.supabase.auth.currentUser == null
-                  ? 'Sign in'
-                  : 'Sign out',
-            ),
-          ),
-          const SizedBox(width: 8),
-        ],
       ),
       body: CustomScrollView(
         slivers: [
@@ -18203,6 +18181,28 @@ class _PublicUserPageState extends State<PublicUserPage> {
           'Find an Apartment',
           style: TextStyle(fontWeight: FontWeight.bold),
         ),
+        actions: [
+          TextButton.icon(
+            onPressed: _accountActionBusy ? null : _handleAccountAction,
+            icon: _accountActionBusy
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : Icon(
+                    OpenNestStore.supabase.auth.currentUser == null
+                        ? Icons.login_rounded
+                        : Icons.logout_rounded,
+                  ),
+            label: Text(
+              OpenNestStore.supabase.auth.currentUser == null
+                  ? 'Sign in'
+                  : 'Sign out',
+            ),
+          ),
+          const SizedBox(width: 8),
+        ],
       ),
       body: LayoutBuilder(
         builder: (context, constraints) {
