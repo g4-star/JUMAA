@@ -4312,13 +4312,17 @@ class _OwnerUnitsManagementPageState extends State<OwnerUnitsManagementPage> {
                         'unit_number': number,
                         'unit_type': type,
                         'monthly_rent': monthlyRent,
+
+                        'rent': monthlyRent,
                         'status': selectedStatus.toLowerCase(),
                         'description': '',
                       });
 
                       if (!mounted) return;
 
-                      navigator.pop(true);
+                      await OpenNestStore.loadOwnerPropertiesFromSupabase();
+                       if (!mounted) return;
+                       navigator.pop(true);
                     } catch (e) {
                       if (!mounted) return;
 
@@ -4389,7 +4393,7 @@ class _OwnerUnitsManagementPageState extends State<OwnerUnitsManagementPage> {
           .eq('property_id', unit.propertyId)
           .eq('unit_number', unit.number);
 
-      await OpenNestStore.loadUnitsFromSupabase();
+      await OpenNestStore.loadOwnerPropertiesFromSupabase();
 
       if (!mounted) return;
 
@@ -8610,7 +8614,11 @@ class OpenNestStore {
           id: unitId,
           number: row['unit_number']?.toString() ?? '',
           type: row['unit_type']?.toString() ?? '',
-          rent: row['monthly_rent']?.toString() ?? '0',
+          rent: ((row['monthly_rent'] as num?)?.toDouble() ?? 0) > 0
+
+              ? row['monthly_rent'].toString()
+
+              : (row['rent']?.toString() ?? '0'),
           tenant: '',
           status: _normalizeUnitStatus(row['status']?.toString() ?? 'vacant'),
           propertyId: propertyId,
@@ -8750,6 +8758,7 @@ class OpenNestStore {
             unit_number,
             unit_type,
             monthly_rent,
+            rent,
             status
           ''')
           .inFilter('property_id', propertyIds.toList());
