@@ -114,6 +114,16 @@ Configure Paystack's `charge.success` webhook to the deployed `paystack-webhook`
 6. Configure the five-minute reminder schedule and Paystack webhook.
 7. Run the staging matrix below. Only then plan production rollout and APK release.
 
+## Production preflight findings (read-only audit, 2026-12-10)
+
+The following live-project checks were read-only. No production data, migration history, Edge Function, or Cron job was changed.
+
+- The remote migration history does not contain `20261123150000_property_subscription_billing`. The live `subscriptions` table does not yet have the `outstanding_balance` column expected by that migration and the owner-account migration. Do not apply the owner-account migration by itself or run a blind `supabase db push`.
+- The live project currently has 5 properties and 199 unit rows; all 199 have no positive value in either `monthly_rent` or `rent`. Do not invent or bulk-assign rent. Owners must enter each unit's actual monthly rent using Manage Units > Edit Unit before subscription amounts can be trusted. The owner subscription screen warns when rents are missing.
+- The live Cron schedule currently contains only the existing message-cleanup job. There is no five-minute subscription reminder/suspension schedule.
+- The new `initialize-owner-subscription-payment` and `subscription-reminders` functions are not deployed. The deployed `paystack-webhook` and `send-jumaa-notification` functions are still on their previous production versions.
+- Therefore, the new subscription system is not active in production. The required staging migration, Edge Function deployment, secrets, Paystack webhook update and Cron schedule must be completed in the documented order before owners are moved to this billing model.
+
 ## Required staging tests
 
 - Owner A: Greenview, 10 units × KSh 10,000; Betterly, 5 units × KSh 20,000. Verify combined monthly rent KSh 200,000 and one KSh 2,000 subscription.
