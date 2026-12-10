@@ -6,6 +6,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'screens/owner/contact_jumaa_owner_page.dart';
 import 'screens/owner/owner_subscription_page.dart';
 import 'utils/subscription_access_policy.dart';
+import 'widgets/unit_rent_entry_dialog.dart';
 
 import 'package:firebase_core/firebase_core.dart';
 
@@ -15051,16 +15052,21 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
     final location = _selectedArea!;
     final units = int.parse(_unitsController.text.trim());
     final address = _addressController.text.trim();
+    final unitRents = await showUnitRentEntryDialog(
+      context,
+      unitCount: units,
+    );
+    if (unitRents == null || !mounted) return;
 
     setState(() {
       _isSaving = true;
     });
 
     try {
-      final inserted = await OpenNestStore.supabase
-          .from('properties')
-          .insert({
-            'owner_id': user.id,
+      final insertedResponse = await OpenNestStore.supabase.rpc(
+        'create_owner_property_with_units',
+        params: {
+          'p_property': {
             'name': propertyName,
             'county': _selectedCounty!,
             'subcounty': _selectedSubcounty!,
@@ -15074,9 +15080,11 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
             'mpesa_paybill_number': '',
             'mpesa_account_number': '',
             'payments_enabled': false,
-          })
-          .select()
-          .single();
+          },
+          'p_unit_rents': unitRents,
+        },
+      );
+      final inserted = Map<String, dynamic>.from(insertedResponse as Map);
 
       await OpenNestStore.loadOwnerPropertiesFromSupabase();
 
@@ -15091,7 +15099,7 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
               propertyName: propertyName,
               number: i.toString(),
               type: 'Apartment',
-              rent: '0',
+              rent: unitRents[i - 1].toString(),
               status: 'Vacant',
               location: location,
               description: '',
@@ -15325,6 +15333,14 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
             ),
 
             const SizedBox(height: 14),
+
+            const Padding(
+              padding: EdgeInsets.only(top: 8, bottom: 12),
+              child: Text(
+                'You will enter the monthly rent for each unit before this property is saved. Vacant units are included in your subscription calculation.',
+                style: TextStyle(fontSize: 12, color: Colors.grey),
+              ),
+            ),
 
             TextFormField(
               controller: _addressController,
@@ -15970,6 +15986,13 @@ class _RegisterApartmentPageState extends State<RegisterApartmentPage> {
       return;
     }
 
+    final numberOfUnits = int.tryParse(_unitsController.text.trim()) ?? 0;
+    final unitRents = await showUnitRentEntryDialog(
+      context,
+      unitCount: numberOfUnits,
+    );
+    if (unitRents == null || !mounted) return;
+
     final ownerName = _ownerNameController.text.trim();
     final email = _emailController.text.trim().toLowerCase();
     final phone = _phoneController.text.trim();
@@ -16046,10 +16069,10 @@ class _RegisterApartmentPageState extends State<RegisterApartmentPage> {
       // ----------------------------------------------------------
       debugPrint('PROPERTY INSERT: START');
 
-      final insertedProperty = await OpenNestStore.supabase
-          .from('properties')
-          .insert({
-            'owner_id': user.id,
+      final insertedPropertyResponse = await OpenNestStore.supabase.rpc(
+        'create_owner_property_with_units',
+        params: {
+          'p_property': {
             'name': propertyName,
             'county': _selectedCounty!,
             'subcounty': _selectedSubcounty!,
@@ -16063,9 +16086,12 @@ class _RegisterApartmentPageState extends State<RegisterApartmentPage> {
             'mpesa_paybill_number': '',
             'mpesa_account_number': '',
             'payments_enabled': false,
-          })
-          .select()
-          .single();
+          },
+          'p_unit_rents': unitRents,
+        },
+      );
+      final insertedProperty =
+          Map<String, dynamic>.from(insertedPropertyResponse as Map);
 
       debugPrint('PROPERTY INSERT: SUCCESS');
       debugPrint('PROPERTY INSERT RESULT: $insertedProperty');
@@ -16073,26 +16099,12 @@ class _RegisterApartmentPageState extends State<RegisterApartmentPage> {
       debugPrint('REGISTRATION STEP 3: Property created');
 
       // ----------------------------------------------------------
-      // 4. Create the requested units in Supabase.
+      // 4. The property and all individually priced units were created
+      //    atomically by create_owner_property_with_units.
       // ----------------------------------------------------------
-      final numberOfUnits = int.tryParse(_unitsController.text.trim()) ?? 0;
-
       final propertyId = insertedProperty['id']?.toString() ?? '';
-
-      if (propertyId.isNotEmpty && numberOfUnits > 0) {
-        final unitRows = List.generate(
-          numberOfUnits,
-          (index) => {
-            'property_id': propertyId,
-            'unit_number': '${index + 1}',
-            'unit_type': 'Apartment',
-            'description': '',
-            'monthly_rent': 0,
-            'status': 'vacant',
-          },
-        );
-
-        await OpenNestStore.supabase.from('units').insert(unitRows);
+      if (propertyId.isEmpty) {
+        throw Exception('The property was created without a valid identifier.');
       }
 
       // ----------------------------------------------------------
