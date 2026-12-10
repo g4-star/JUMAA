@@ -1,9 +1,11 @@
 import 'dart:io';
+import 'dart:convert';
 
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 class NotificationService {
   NotificationService._();
@@ -40,6 +42,9 @@ class NotificationService {
 
       await _localNotifications.initialize(
         settings: initializationSettings,
+        onDidReceiveNotificationResponse: (response) {
+          _handleLocalNotificationPayload(response.payload);
+        },
       );
 
       final androidPlugin = _localNotifications
@@ -50,6 +55,11 @@ class NotificationService {
       // Show a local notification while the app is open. Android uses the
       // same high-importance channel as background FCM messages.
       FirebaseMessaging.onMessage.listen(_showForegroundNotification);
+      FirebaseMessaging.onMessageOpenedApp.listen(_handleOpenedMessage);
+      final initialMessage = await _messaging.getInitialMessage();
+      if (initialMessage != null) {
+        await _handleOpenedMessage(initialMessage);
+      }
 
       _messaging.onTokenRefresh.listen((token) async {
         if (_supabase.auth.currentUser != null) {
@@ -92,10 +102,42 @@ class NotificationService {
             presentSound: true,
           ),
         ),
-        payload: message.data.isEmpty ? null : message.data.toString(),
+        payload: message.data.isEmpty ? null : jsonEncode(message.data),
       );
     } catch (e) {
       debugPrint('Foreground notification display failed: $e');
+    }
+  }
+
+  Future<void> _handleOpenedMessage(RemoteMessage message) async {
+    await _openPayNowLink(message.data['pay_now_url']?.toString());
+  }
+
+  Future<void> _handleLocalNotificationPayload(String? payload) async {
+    if (payload == null || payload.isEmpty) return;
+    try {
+      final decoded = jsonDecode(payload);
+      if (decoded is Map) {
+        await _openPayNowLink(decoded['pay_now_url']?.toString());
+      }
+    } catch (error) {
+      debugPrint('Could not read JUMAA notification action: $error');
+    }
+  }
+
+  Future<void> _openPayNowLink(String? value) async {
+    if (value == null || value.trim().isEmpty) return;
+    final uri = Uri.tryParse(value.trim());
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        uri.host != 'checkout.paystack.com') {
+      debugPrint('Ignoring an invalid or untrusted JUMAA Pay Now URL.');
+      return;
+    }
+    try {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } catch (error) {
+      debugPrint('Could not open JUMAA Pay Now link: $error');
     }
   }
 
