@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'screens/owner/contact_jumaa_owner_page.dart';
+import 'screens/owner/owner_subscription_page.dart';
+import 'utils/subscription_access_policy.dart';
 
 import 'package:firebase_core/firebase_core.dart';
 
@@ -912,6 +914,7 @@ class _DashboardPageState extends State<DashboardPage> {
   bool _loadingDashboardData = false;
   bool _checkingAccountStatus = true;
   bool _isSuspended = false;
+  bool _isSubscriptionRestricted = false;
   String _suspensionReason = '';
   final GlobalKey<_TenantsPageState> _tenantsPageKey =
       GlobalKey<_TenantsPageState>();
@@ -954,8 +957,21 @@ class _DashboardPageState extends State<DashboardPage> {
           profile?['account_status']?.toString().toLowerCase().trim() ??
           'active';
 
+      var subscriptionRestricted = false;
+      try {
+        final access = await OpenNestStore.supabase.rpc('get_jumaa_account_access_state');
+        subscriptionRestricted =
+            access is Map && access['is_restricted'] == true;
+      } catch (error) {
+        // Fail open if the billing access service is temporarily unavailable.
+        debugPrint('OWNER SUBSCRIPTION ACCESS CHECK ERROR: $error');
+      }
+
       setState(() {
         _isSuspended = role == 'owner' && status == 'suspended';
+        _isSubscriptionRestricted =
+            role == 'owner' && subscriptionRestricted;
+        if (_isSubscriptionRestricted) currentIndex = 6;
         _suspensionReason =
             profile?['suspension_reason']?.toString().trim() ?? '';
         _checkingAccountStatus = false;
@@ -1028,7 +1044,7 @@ class _DashboardPageState extends State<DashboardPage> {
     TenantsPage(key: _tenantsPageKey),
     const ChatListScreen(),
     const OwnerPaymentsPage(),
-    const _SubscriptionsPlaceholderPage(),
+    const OwnerSubscriptionPage(),
     SettingsPage(
       isDarkMode: widget.isDarkMode,
       onDarkModeChanged: widget.onDarkModeChanged,
@@ -1036,8 +1052,34 @@ class _DashboardPageState extends State<DashboardPage> {
     ),
   ];
 
-  void _selectPage(int index) {
+  void _selectPage(int index) async {
     if (!mounted) return;
+
+    try {
+      final access = await OpenNestStore.supabase.rpc('get_jumaa_account_access_state');
+      final restricted = access is Map && access['is_restricted'] == true;
+      if (mounted && _isSubscriptionRestricted != restricted) {
+        setState(() {
+          _isSubscriptionRestricted = restricted;
+          if (restricted && !const [4, 6, 7].contains(currentIndex)) {
+            currentIndex = 6;
+          }
+        });
+      }
+    } catch (error) {
+      debugPrint('OWNER SUBSCRIPTION ACCESS REFRESH ERROR: $error');
+    }
+
+    if (_isSubscriptionRestricted && !const [4, 6, 7].contains(index)) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Your subscription is suspended. Messages, Subscriptions and Settings remain available.'),
+          ),
+        );
+      }
+      return;
+    }
 
     setState(() {
       currentIndex = index;
@@ -1056,6 +1098,47 @@ class _DashboardPageState extends State<DashboardPage> {
   Widget build(BuildContext context) {
     if (_checkingAccountStatus) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
+
+    if (_isSubscriptionRestricted) {
+      const visibleIndices = [4, 6, 7];
+      return PopScope<Object?>(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, result) {
+          if (didPop) return;
+          if (currentIndex != 6) {
+            _selectPage(6);
+          } else {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('Your account is in subscription-restricted mode.')),
+            );
+          }
+        },
+        child: Scaffold(
+          body: IndexedStack(index: currentIndex, children: pages),
+          bottomNavigationBar: NavigationBar(
+            selectedIndex: currentIndex == 4 ? 0 : currentIndex == 6 ? 1 : 2,
+            onDestinationSelected: (visibleIndex) => _selectPage(visibleIndices[visibleIndex]),
+            destinations: const [
+              NavigationDestination(
+                icon: Icon(Icons.chat_bubble_outline),
+                selectedIcon: Icon(Icons.chat_bubble),
+                label: 'Messages',
+              ),
+              NavigationDestination(
+                icon: Icon(Icons.workspace_premium_outlined),
+                selectedIcon: Icon(Icons.workspace_premium),
+                label: 'Subscriptions',
+              ),
+              NavigationDestination(
+                icon: Icon(Icons.settings_outlined),
+                selectedIcon: Icon(Icons.settings),
+                label: 'Settings',
+              ),
+            ],
+          ),
+        ),
+      );
     }
 
     if (_isSuspended) {
