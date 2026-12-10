@@ -42,6 +42,7 @@ create table if not exists public.owner_subscription_payments (
   amount_applied numeric(12,2) not null default 0 check (amount_applied >= 0),
   credit_generated numeric(12,2) not null default 0 check (credit_generated >= 0),
   payment_method text not null default 'paystack',
+  legacy_payment_id uuid references public.subscription_payments(id) on delete set null,
   reference text not null unique,
   status text not null default 'pending'
     check (status in ('pending','successful','failed','reversed')),
@@ -52,6 +53,9 @@ create table if not exists public.owner_subscription_payments (
 
 create index if not exists owner_subscription_payments_owner_created_idx
   on public.owner_subscription_payments(owner_id, created_at desc);
+create unique index if not exists owner_subscription_payments_legacy_payment_unique
+  on public.owner_subscription_payments(legacy_payment_id)
+  where legacy_payment_id is not null;
 
 create table if not exists public.owner_subscription_ledger (
   id uuid primary key default gen_random_uuid(),
@@ -368,6 +372,10 @@ begin
           next_payment_at = case
             when next_payment_at <= now() then now()
             else next_payment_at
+          end,
+          status = case
+            when status = 'suspended' and next_payment_at <= now() then 'past_due'
+            else status
           end,
           missing_rent_unit_count = 0,
           rent_setup_completed_at = now(),
@@ -1107,6 +1115,7 @@ begin
       next_payment_at = v_due,
       status = case
         when v_months > 0 then 'active'
+        when v_account.missing_rent_unit_count > 0 then v_account.status
         when v_due + interval '24 hours' <= now()
              and (extension_until is null or extension_until <= now()) then 'suspended'
         when v_due <= now() then 'past_due'
