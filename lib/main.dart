@@ -10527,45 +10527,11 @@ class _TenantsPageState extends State<TenantsPage> {
 
   bool _loadingTenants = true;
   String? _tenantLoadError;
-  RealtimeChannel? _tenantChangesChannel;
 
   @override
   void initState() {
     super.initState();
-    _subscribeToTenantChanges();
     _loadTenants();
-  }
-
-  void _subscribeToTenantChanges() {
-    final userId = OpenNestStore.supabase.auth.currentUser?.id;
-    if (userId == null) return;
-
-    _tenantChangesChannel = OpenNestStore.supabase
-        .channel('owner_tenants_$userId')
-        .onPostgresChanges(
-          event: PostgresChangeEvent.update,
-          schema: 'public',
-          table: 'tenants',
-          callback: (payload) {
-            final status = payload.newRecord['account_status']
-                ?.toString()
-                .trim()
-                .toLowerCase();
-            if (status == 'inactive') {
-              unawaited(_loadTenants());
-            }
-          },
-        )
-        .subscribe();
-  }
-
-  @override
-  void dispose() {
-    final channel = _tenantChangesChannel;
-    if (channel != null) {
-      unawaited(OpenNestStore.supabase.removeChannel(channel));
-    }
-    super.dispose();
   }
 
   Future<void> _loadTenants() async {
