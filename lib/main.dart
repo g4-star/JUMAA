@@ -19058,6 +19058,29 @@ class _JUMAALoginPageState extends State<JUMAALoginPage> {
       }
 
       // ----------------------------------------------------------
+      // PUBLIC MARKETPLACE USER LOGIN
+      //
+      // Public users can sign in to keep their account session and
+      // contact a property's assigned landlord through the marketplace.
+      // The database messaging permissions explicitly support these
+      // roles, so route them to the existing public marketplace page.
+      // ----------------------------------------------------------
+      if (role == 'user' || role == 'public' || role == 'customer') {
+        debugPrint('JUMAA LOGIN: Public marketplace user detected.');
+
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setBool('jumaa_logged_in', true);
+        await prefs.setString(
+          'jumaa_logged_in_email',
+          user.email ?? identifier,
+        );
+        await prefs.setString('jumaa_logged_in_role', role);
+
+        await _navigateAfterLogin(const PublicUserPage());
+        return;
+      }
+
+      // ----------------------------------------------------------
       // PROPERTY OWNER LOGIN
       // ----------------------------------------------------------
       if (role == 'owner') {
