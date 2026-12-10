@@ -14,6 +14,7 @@ on:
   push:
     branches:
       - feature/property-based-subscription-billing
+      - feature/owner-account-subscription-lifecycle
     paths:
       - 'supabase/functions/send-jumaa-notification/**'
       - 'supabase/functions/delete-tenant-account/**'
