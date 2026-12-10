@@ -148,6 +148,10 @@ class _ContactJumaaOwnerPageState extends State<ContactJumaaOwnerPage> {
                   child: Text('Subscription / Payment'),
                 ),
                 DropdownMenuItem(
+                  value: 'subscription_extension',
+                  child: Text('Request temporary account access'),
+                ),
+                DropdownMenuItem(
                   value: 'trial',
                   child: Text('Free Trial Request'),
                 ),
