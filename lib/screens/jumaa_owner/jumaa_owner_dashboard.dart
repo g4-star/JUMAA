@@ -2,7 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'jumaa_owner_notifications_page.dart';
-import 'jumaa_owner_subscriptions_page.dart';
+import 'owner_subscription_management_page.dart';
 
 class JumaaOwnerDashboard extends StatefulWidget {
   const JumaaOwnerDashboard({super.key});
@@ -1427,7 +1427,7 @@ class _JumaaOwnerDashboardState extends State<JumaaOwnerDashboard> {
     if (!mounted) return;
     await Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => const JumaaOwnerSubscriptionsPage(),
+        builder: (_) => const OwnerSubscriptionManagementPage(),
       ),
     );
     if (mounted) _loadDashboard();
