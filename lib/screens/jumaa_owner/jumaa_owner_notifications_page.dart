@@ -407,6 +407,107 @@ class _OwnerRequestDetailsPageState extends State<_OwnerRequestDetailsPage> {
     }
   }
 
+  Future<void> _grantTemporaryAccess() async {
+    if (_working || _status != 'pending') return;
+
+    final daysController = TextEditingController(text: '7');
+    final reasonController = TextEditingController(
+      text: (widget.request['message']?.toString() ?? '').trim(),
+    );
+
+    final result = await showDialog<Map<String, String>>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Temporarily restore owner access'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('Choose how long the owner may use the full JUMAA account before payment is required.'),
+            const SizedBox(height: 14),
+            TextField(
+              controller: daysController,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(
+                labelText: 'Access extension (days)',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: reasonController,
+              minLines: 2,
+              maxLines: 4,
+              decoration: const InputDecoration(
+                labelText: 'Administrator reason',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, {
+              'days': daysController.text.trim(),
+              'reason': reasonController.text.trim(),
+            }),
+            child: const Text('Restore temporarily'),
+          ),
+        ],
+      ),
+    );
+
+    daysController.dispose();
+    reasonController.dispose();
+    if (result == null) return;
+
+    final days = int.tryParse(result['days'] ?? '');
+    final reason = result['reason'] ?? '';
+    if (days == null || days < 1 || days > 365 || reason.length < 5) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Enter 1–365 days and a reason of at least five characters.')),
+        );
+      }
+      return;
+    }
+
+    setState(() => _working = true);
+    try {
+      final ownerId = widget.request['owner_id']?.toString();
+      if (ownerId == null || ownerId.isEmpty) {
+        throw Exception('The owner account could not be identified.');
+      }
+      final expiry = DateTime.now().add(Duration(days: days)).toUtc();
+      await widget.supabase.rpc(
+        'grant_jumaa_owner_subscription_extension',
+        params: {
+          'p_owner_id': ownerId,
+          'p_expires_at': expiry.toIso8601String(),
+          'p_reason': reason,
+          'p_request_id': _requestId,
+        },
+      );
+
+      await widget.onChanged();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Owner access restored until ${expiry.toLocal()}.')),
+      );
+      Navigator.of(context).pop();
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not restore owner access: $error')),
+      );
+    } finally {
+      if (mounted) setState(() => _working = false);
+    }
+  }
+
   Future<void> _reject() async {
     if (_working || _status != 'pending') return;
 
@@ -522,6 +623,9 @@ class _OwnerRequestDetailsPageState extends State<_OwnerRequestDetailsPage> {
     final type = widget.request['request_type']?.toString() ?? 'general';
 
     final requestedUntil = widget.request['requested_until']?.toString();
+    final requestType = widget.request['request_type']?.toString().toLowerCase() ?? '';
+    final isSuspensionRequest = requestType == 'suspension' ||
+        requestType == 'account_suspension';
 
     return Scaffold(
       backgroundColor: const Color(0xFFF8F8FC),
@@ -629,7 +733,11 @@ class _OwnerRequestDetailsPageState extends State<_OwnerRequestDetailsPage> {
                   const SizedBox(width: 12),
                   Expanded(
                     child: FilledButton.icon(
-                      onPressed: _working ? null : _accept,
+                      onPressed: _working
+                          ? null
+                          : isSuspensionRequest
+                              ? _grantTemporaryAccess
+                              : _accept,
                       icon: _working
                           ? const SizedBox(
                               width: 18,
@@ -639,8 +747,12 @@ class _OwnerRequestDetailsPageState extends State<_OwnerRequestDetailsPage> {
                                 color: Colors.white,
                               ),
                             )
-                          : const Icon(Icons.check_rounded),
-                      label: const Text('Accept'),
+                          : Icon(isSuspensionRequest
+                              ? Icons.lock_open_rounded
+                              : Icons.check_rounded),
+                      label: Text(isSuspensionRequest
+                          ? 'Grant temporary access'
+                          : 'Accept'),
                       style: FilledButton.styleFrom(
                         backgroundColor: Colors.green,
                         padding: const EdgeInsets.symmetric(vertical: 15),
