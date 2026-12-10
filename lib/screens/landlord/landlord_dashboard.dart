@@ -375,9 +375,9 @@ class _LandlordDashboardPageState extends State<LandlordDashboardPage> {
       body: IndexedStack(index: _currentIndex, children: pages),
       bottomNavigationBar: NavigationBar(
         height: 64,
-        selectedIndex: visibleIndices.indexOf(_currentIndex) < 0
-            ? 0
-            : visibleIndices.indexOf(_currentIndex),
+        selectedIndex: visibleIndices.contains(_currentIndex)
+            ? visibleIndices.indexOf(_currentIndex)
+            : 0,
         onDestinationSelected: (visibleIndex) =>
             _openPage(visibleIndices[visibleIndex]),
         labelBehavior: NavigationDestinationLabelBehavior.onlyShowSelected,
