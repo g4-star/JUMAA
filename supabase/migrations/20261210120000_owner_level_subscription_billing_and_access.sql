@@ -975,7 +975,7 @@ language plpgsql
 stable
 security definer
 set search_path = public, pg_temp
-as $
+as $$
 declare
   v_user uuid := auth.uid();
   v_role text;
@@ -1046,12 +1046,12 @@ begin
 
   return true;
 end;
-$;
+$$;
 
 revoke all on function public.jumaa_subscription_writes_allowed() from public, anon;
 grant execute on function public.jumaa_subscription_writes_allowed() to authenticated, service_role;
 
-do $
+do $$
 declare
   v_table text;
   v_tables text[] := array[
@@ -1080,7 +1080,7 @@ begin
     );
   end loop;
 end;
-$;
+$$;
 
 -- Keep landlords and tenants able to update their own account settings while
 -- blocking them from modifying another user's record during a restriction.
