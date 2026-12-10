@@ -15086,16 +15086,21 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
     final location = _selectedArea!;
     final units = int.parse(_unitsController.text.trim());
     final address = _addressController.text.trim();
+    final unitRents = await showUnitRentEntryDialog(
+      context,
+      unitCount: units,
+    );
+    if (unitRents == null || !mounted) return;
 
     setState(() {
       _isSaving = true;
     });
 
     try {
-      final inserted = await OpenNestStore.supabase
-          .from('properties')
-          .insert({
-            'owner_id': user.id,
+      final insertedResponse = await OpenNestStore.supabase.rpc(
+        'create_owner_property_with_units',
+        params: {
+          'p_property': {
             'name': propertyName,
             'county': _selectedCounty!,
             'subcounty': _selectedSubcounty!,
@@ -15109,31 +15114,20 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
             'mpesa_paybill_number': '',
             'mpesa_account_number': '',
             'payments_enabled': false,
-          })
-          .select()
-          .single();
+          },
+          'p_unit_rents': unitRents,
+        },
+      );
+      if (insertedResponse is! Map) {
+        throw Exception('JUMAA did not return the created property.');
+      }
+      final inserted = Map<String, dynamic>.from(insertedResponse);
+      final propertyId = inserted['id']?.toString() ?? '';
+      if (propertyId.isEmpty) {
+        throw Exception('The new property ID was not returned.');
+      }
 
       await OpenNestStore.loadOwnerPropertiesFromSupabase();
-
-      final propertyId = inserted['id']?.toString() ?? '';
-
-      if (propertyId.isNotEmpty) {
-        for (int i = 1; i <= units; i++) {
-          OpenNestStore.ownerApartments.add(
-            Apartment(
-              id: '${propertyId}_unit_$i',
-              propertyId: propertyId,
-              propertyName: propertyName,
-              number: i.toString(),
-              type: 'Apartment',
-              rent: '0',
-              status: 'Vacant',
-              location: location,
-              description: '',
-            ),
-          );
-        }
-      }
 
       if (!mounted) return;
 
