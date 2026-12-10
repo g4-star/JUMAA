@@ -95,7 +95,7 @@ async function sendPush(token: string, title: string, message: string, ownerSubs
         notification: { title, body: message },
         data: {
           type: "subscription_reminder",
-          screen: "owner_subscription",
+          screen: "owner-subscription",
           owner_subscription_id: ownerSubscriptionId,
           action: "pay_now",
         },
@@ -105,6 +105,20 @@ async function sendPush(token: string, title: string, message: string, ownerSubs
     }),
   });
   if (!response.ok) throw new Error(`FCM delivery failed: ${response.status}`);
+}
+
+async function checkpointReminderEvent(eventId: string, values: Record<string, unknown>) {
+  const response = await db(
+    `owner_subscription_reminder_events?id=eq.${encodeURIComponent(eventId)}`,
+    {
+      method: "PATCH",
+      headers: { Prefer: "return=minimal" },
+      body: JSON.stringify(values),
+    },
+  );
+  if (!response.ok) {
+    throw new Error("Could not save subscription reminder delivery progress.");
+  }
 }
 
 function dateKey(value: Date) {
@@ -261,6 +275,35 @@ Deno.serve(async (req: Request) => {
         const subscription = (await subscriptionResponse.json())[0];
         if (!profile || !subscription) throw new Error("Owner or subscription no longer exists.");
 
+        const eventDueTime = new Date(event.due_at).getTime();
+        const subscriptionDueTime = new Date(subscription.next_payment_at).getTime();
+        const extensionDueTime = subscription.temporary_access_until
+          ? new Date(subscription.temporary_access_until).getTime()
+          : Number.NaN;
+        const isExtensionEvent = String(event.reminder_key).startsWith("extension_");
+        const staleDueEvent = isExtensionEvent
+          ? !Number.isFinite(extensionDueTime) || extensionDueTime !== eventDueTime
+          : !Number.isFinite(subscriptionDueTime) || subscriptionDueTime !== eventDueTime;
+        const extensionStillActive = Number.isFinite(extensionDueTime) && extensionDueTime > now.getTime();
+        const staleStatusEvent =
+          (event.reminder_key === "suspended" &&
+            (subscription.status !== "suspended" || extensionStillActive)) ||
+          (event.reminder_key === "overdue_12h" &&
+            !["past_due", "suspended"].includes(String(subscription.status))) ||
+          (event.reminder_key === "extension_24h" &&
+            (!extensionStillActive || Number(subscription.outstanding_balance ?? 0) <= 0)) ||
+          (event.reminder_key === "extension_expired" &&
+            (subscription.status !== "suspended" || extensionStillActive));
+        if (staleDueEvent || staleStatusEvent) {
+          await checkpointReminderEvent(event.id, {
+            status: "cancelled",
+            locked_at: null,
+            last_error: null,
+          });
+          results.push({ id: event.id, status: "cancelled", reason: "stale_subscription_state" });
+          continue;
+        }
+
         const dueDate = new Date(event.due_at);
         const dueLabel = dueDate.toLocaleDateString("en-KE", {
           day: "numeric", month: "long", year: "numeric", timeZone: "Africa/Nairobi",
@@ -301,8 +344,7 @@ Deno.serve(async (req: Request) => {
           });
           if (!notificationResponse.ok) throw new Error("Could not create the in-app subscription reminder.");
           inAppSentAt = new Date().toISOString();
-        } else if (!inAppSentAt) {
-          inAppSentAt = new Date().toISOString();
+          await checkpointReminderEvent(event.id, { in_app_sent_at: inAppSentAt });
         }
 
         if (!pushSentAt) {
@@ -313,6 +355,7 @@ Deno.serve(async (req: Request) => {
             await sendPush(token.token, copy.title, copy.message, event.owner_subscription_id);
           }
           pushSentAt = new Date().toISOString();
+          await checkpointReminderEvent(event.id, { push_sent_at: pushSentAt });
         }
 
         if (!emailSentAt) {
@@ -342,6 +385,7 @@ Deno.serve(async (req: Request) => {
             if (!emailResponse.ok) throw new Error(`Brevo email delivery failed: ${emailResponse.status}`);
           }
           emailSentAt = new Date().toISOString();
+          await checkpointReminderEvent(event.id, { email_sent_at: emailSentAt });
         }
 
         const complete = Boolean(inAppSentAt && pushSentAt && emailSentAt);
