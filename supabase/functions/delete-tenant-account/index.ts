@@ -61,6 +61,19 @@ Deno.serve(async (req) => {
       return json({ success: false, error: "The tenant account no longer matches this request." }, 409);
     }
 
+    const { data: property, error: propertyReadError } = await admin
+      .from("properties")
+      .select("id, owner_id, name")
+      .eq("id", tenant.property_id)
+      .maybeSingle();
+    if (propertyReadError) throw propertyReadError;
+    if (!property || !property.owner_id) {
+      return json({
+        success: false,
+        error: "The tenant's property does not have a valid property owner. Account removal was not completed.",
+      }, 409);
+    }
+
     const { data: profile, error: profileReadError } = await admin
       .from("profiles")
       .select("*")
@@ -69,7 +82,7 @@ Deno.serve(async (req) => {
     if (profileReadError) throw profileReadError;
 
     const { data: unit, error: unitReadError } = tenant.unit_id
-      ? await admin.from("units").select("id, status").eq("id", tenant.unit_id).eq("property_id", tenant.property_id).maybeSingle()
+      ? await admin.from("units").select("id, status, unit_number").eq("id", tenant.unit_id).eq("property_id", tenant.property_id).maybeSingle()
       : { data: null, error: null };
     if (unitReadError) throw unitReadError;
 
@@ -83,6 +96,7 @@ Deno.serve(async (req) => {
     let tenantUnlinked = false;
     let profileRemoved = false;
     let unitVacated = false;
+    let ownerNotificationId: string | null = null;
 
     try {
       // Keep tenant/property/financial/chat rows. Remove the login link and
@@ -124,6 +138,34 @@ Deno.serve(async (req) => {
         }
       }
 
+      const tenantName = tenant.full_name?.trim() || "A tenant";
+      const propertyName = property.name?.trim() || "your property";
+      const unitLabel = unit?.unit_number
+        ? `Unit ${unit.unit_number}`
+        : "an unassigned unit";
+
+      // This notification is addressed only to the actual property owner.
+      // Its non-general type prevents the property-announcement fan-out
+      // trigger from copying it to landlords or other tenants. A null
+      // property_id also keeps the owner deletion alert independent of the
+      // property's operational-notification suspension guard.
+      const { data: ownerNotification, error: notificationError } = await admin
+        .from("notifications")
+        .insert({
+          user_id: property.owner_id,
+          title: "Tenant removed from your property",
+          message: `${tenantName} (${unitLabel}) has been removed from ${propertyName}. Their login access has been disabled. Historical financial records have been retained.`,
+          type: "tenant_deleted",
+          is_read: false,
+          property_id: null,
+          sender_type: "system",
+          sender_name: "JUMAA",
+        })
+        .select("id")
+        .single();
+      if (notificationError) throw notificationError;
+      ownerNotificationId = ownerNotification.id;
+
       const releasedEmail = `closed+${caller.id}@deleted.jumaa.invalid`;
       const { error: authUpdateError } = await admin.auth.admin.updateUserById(caller.id, {
         email: releasedEmail,
@@ -136,6 +178,11 @@ Deno.serve(async (req) => {
       });
       if (authUpdateError) throw authUpdateError;
     } catch (error) {
+      // If the final Auth operation fails, compensate for the notification
+      // insert as well as restoring the tenant's database access.
+      if (ownerNotificationId) {
+        await admin.from("notifications").delete().eq("id", ownerNotificationId);
+      }
       // Restore database access if the Auth account could not be disabled.
       if (unitVacated && unit?.id && unit.status) {
         await admin.from("units").update({ status: unit.status }).eq("id", unit.id);
@@ -173,6 +220,8 @@ Deno.serve(async (req) => {
       tenant_id: tenant.id,
       property_id: tenant.property_id,
       unit_id: tenant.unit_id ?? null,
+      owner_notification_id: ownerNotificationId,
+      owner_notified: ownerNotificationId !== null,
       email_released: true,
       history_retained: true,
       request_status: completedError ? "processing" : "completed",
