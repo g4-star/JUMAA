@@ -4283,12 +4283,19 @@ class _OwnerUnitsManagementPageState extends State<OwnerUnitsManagementPage> {
                     final number = numberController.text.trim();
                     final type = typeController.text.trim();
                     final rent = rentController.text.trim();
+                    final monthlyRent = double.tryParse(
+                      rent.replaceAll(',', ''),
+                    );
 
-                    if (number.isEmpty || type.isEmpty || rent.isEmpty) {
+                    if (number.isEmpty ||
+                        type.isEmpty ||
+                        monthlyRent == null ||
+                        !monthlyRent.isFinite ||
+                        monthlyRent <= 0) {
                       ScaffoldMessenger.of(context).showSnackBar(
                         const SnackBar(
                           content: Text(
-                            'Please fill in unit number, type and rent.',
+                            'Enter a unit number, type and monthly rent greater than zero.',
                           ),
                         ),
                       );
@@ -4303,11 +4310,13 @@ class _OwnerUnitsManagementPageState extends State<OwnerUnitsManagementPage> {
                         'property_id': widget.property.id,
                         'unit_number': number,
                         'unit_type': type,
-                        'monthly_rent': double.tryParse(rent) ?? 0,
+                        'monthly_rent': monthlyRent,
+                        'rent': monthlyRent,
                         'status': selectedStatus.toLowerCase(),
                         'description': '',
                       });
 
+                      await OpenNestStore.loadOwnerPropertiesFromSupabase();
                       if (!mounted) return;
 
                       navigator.pop(true);
@@ -8624,7 +8633,11 @@ class OpenNestStore {
           id: unitId,
           number: row['unit_number']?.toString() ?? '',
           type: row['unit_type']?.toString() ?? '',
-          rent: row['monthly_rent']?.toString() ?? '0',
+          rent: ((row['monthly_rent'] as num?)?.toDouble() ?? 0) > 0
+
+              ? row['monthly_rent'].toString()
+
+              : (row['rent']?.toString() ?? '0'),
           tenant: '',
           status: _normalizeUnitStatus(row['status']?.toString() ?? 'vacant'),
           propertyId: propertyId,
@@ -8764,6 +8777,8 @@ class OpenNestStore {
             unit_number,
             unit_type,
             monthly_rent,
+
+            rent,
             status
           ''')
           .inFilter('property_id', propertyIds.toList());
