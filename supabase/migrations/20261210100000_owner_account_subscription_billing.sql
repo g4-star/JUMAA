@@ -454,6 +454,27 @@ $$;
 revoke all on function public.get_jumaa_account_access_state() from public, anon;
 grant execute on function public.get_jumaa_account_access_state() to authenticated;
 
+create or replace function public.jumaa_add_months(p_date date, p_months integer)
+returns date
+language sql
+immutable
+strict
+set search_path = ''
+as $
+  select (
+    date_trunc('month', p_date)::date
+    + make_interval(months => p_months)
+    + (least(
+        extract(day from p_date)::integer,
+        extract(day from (
+          date_trunc('month', p_date)::date
+          + make_interval(months => p_months + 1)
+          - interval '1 day'
+        ))::integer
+      ) - 1) * interval '1 day'
+  )::date;
+$;
+
 create or replace function public.process_jumaa_owner_subscription_renewals()
 returns jsonb
 language plpgsql
