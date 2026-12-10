@@ -44,6 +44,7 @@ The reminder worker must run every five minutes so the 24-hour suspension deadli
 - A verified payment that clears the full outstanding balance automatically restores normal account access.
 - Partial payment reduces the balance but does not restore a suspended account until the outstanding amount is fully cleared.
 - Existing financial records, receipts and historical information are never deleted by subscription suspension.
+- Database write guards reject owner, landlord and tenant writes against suspended properties (except messaging, notifications and the existing account-support request path). Restrictive RLS policies also block reads/writes on the property-linked booking, maintenance, rent collection and operational financial tables. The existing RLS rules for property/unit/tenant context, conversations and notifications remain in place so subscription breakdowns and messaging can still work.
 
 ## Suspended account access
 
