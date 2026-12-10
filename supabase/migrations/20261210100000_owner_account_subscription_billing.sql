@@ -93,6 +93,10 @@ create table if not exists public.owner_subscription_access_extensions (
 create index if not exists owner_subscription_extensions_owner_expiry_idx
   on public.owner_subscription_access_extensions(owner_id, expires_at desc);
 
+create unique index if not exists owner_requests_one_pending_subscription_extension
+  on public.owner_requests(owner_id)
+  where request_type = 'subscription_extension' and status = 'pending';
+
 create table if not exists public.owner_subscription_reminder_events (
   id uuid primary key default gen_random_uuid(),
   owner_subscription_id uuid not null references public.owner_subscriptions(id) on delete restrict,
@@ -914,6 +918,12 @@ begin
   where owner_id = v_request.owner_id
   for update;
   if not found then raise exception 'Owner subscription was not found.'; end if;
+
+  if v_sub.temporary_access_until is not null
+     and v_sub.temporary_access_until > now()
+     and p_expires_at <= v_sub.temporary_access_until then
+    raise exception 'A new approval must not shorten an existing temporary access period.';
+  end if;
 
   insert into public.owner_subscription_access_extensions (
     owner_subscription_id, owner_id, request_id, expires_at, reason, approved_by
