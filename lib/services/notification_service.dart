@@ -90,6 +90,21 @@ class NotificationService {
       FirebaseMessaging.onMessageOpenedApp.listen((message) {
         _emitNotificationTap(Map<String, dynamic>.from(message.data));
       });
+      final localLaunch = await _localNotifications.getNotificationAppLaunchDetails();
+      final localPayload = localLaunch?.notificationResponse?.payload;
+      if (localLaunch?.didNotificationLaunchApp == true &&
+          localPayload != null &&
+          localPayload.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(localPayload);
+          if (decoded is Map) {
+            _emitNotificationTap(Map<String, dynamic>.from(decoded));
+          }
+        } catch (error) {
+          debugPrint('Could not decode cold-start notification action: $error');
+        }
+      }
+
       final initialMessage = await _messaging.getInitialMessage();
       if (initialMessage != null) {
         _emitNotificationTap(Map<String, dynamic>.from(initialMessage.data));
