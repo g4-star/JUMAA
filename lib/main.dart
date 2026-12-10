@@ -1153,6 +1153,40 @@ class _DashboardPageState extends State<DashboardPage> {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
 
+    if (_isSuspended) {
+      return Scaffold(
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.lock_outline, size: 56),
+                const SizedBox(height: 16),
+                const Text(
+                  _suspendedMessage,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                ),
+                if (_suspensionReason.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    'Reason: $_suspensionReason',
+                    textAlign: TextAlign.center,
+                  ),
+                ],
+                const SizedBox(height: 20),
+                const Text(
+                  'Your account can still be used to access subscriptions.',
+                  textAlign: TextAlign.center,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
     if (_isSubscriptionRestricted) {
       final visibleIndices = SubscriptionAccessPolicy.visiblePageIndices(
         'owner',
@@ -1192,40 +1226,6 @@ class _DashboardPageState extends State<DashboardPage> {
                 label: 'Settings',
               ),
             ],
-          ),
-        ),
-      );
-    }
-
-    if (_isSuspended) {
-      return Scaffold(
-        body: Center(
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.lock_outline, size: 56),
-                const SizedBox(height: 16),
-                const Text(
-                  _suspendedMessage,
-                  textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                ),
-                if (_suspensionReason.isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  Text(
-                    'Reason: $_suspensionReason',
-                    textAlign: TextAlign.center,
-                  ),
-                ],
-                const SizedBox(height: 20),
-                const Text(
-                  'Your account can still be used to access subscriptions.',
-                  textAlign: TextAlign.center,
-                ),
-              ],
-            ),
           ),
         ),
       );
