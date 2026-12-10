@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../../main.dart' show OpenNestStore;
+import 'owner_subscription_page.dart';
 
 class OwnerNotificationsPage extends StatefulWidget {
   const OwnerNotificationsPage({super.key});
@@ -446,6 +447,25 @@ class OwnerNotificationDetailsPage extends StatelessWidget {
           if (rejectionReason != null && rejectionReason.isNotEmpty) ...[
             const SizedBox(height: 12),
             _detailCard('Reason', rejectionReason),
+          ],
+
+          if (type.startsWith('subscription_') &&
+              type != 'subscription_assistance_request') ...[
+            const SizedBox(height: 20),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => const OwnerSubscriptionPage(),
+                    ),
+                  );
+                },
+                icon: const Icon(Icons.payment_rounded),
+                label: const Text('Pay Now'),
+              ),
+            ),
           ],
         ],
       ),
