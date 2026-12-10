@@ -282,6 +282,10 @@ begin
         updated_at = now()
     where id = v_existing.id;
 
+    if current_setting('jumaa.suppress_subscription_change_notifications', true) = 'on' then
+      return;
+    end if;
+
     v_message := 'Your registered properties now have a combined monthly rental value of KES '
       || to_char(v_rent, 'FM999,999,990.00')
       || '. Your upcoming JUMAA monthly subscription is KES '
@@ -436,6 +440,139 @@ after insert on public.owner_requests
 for each row
 when (new.request_type = 'subscription_extension')
 execute function public.notify_jumaa_owner_subscription_assistance_request();
+
+create or replace function public.require_positive_jumaa_unit_rent()
+returns trigger
+language plpgsql
+set search_path = ''
+as $
+begin
+  if coalesce(nullif(new.monthly_rent, 0), nullif(new.rent, 0), 0) <= 0 then
+    raise exception 'Enter a monthly rent greater than zero for every rentable unit.';
+  end if;
+  return new;
+end;
+$;
+
+drop trigger if exists require_positive_jumaa_unit_rent on public.units;
+create trigger require_positive_jumaa_unit_rent
+before insert or update of monthly_rent, rent on public.units
+for each row execute function public.require_positive_jumaa_unit_rent();
+
+create or replace function public.create_owner_property_with_units(
+  p_property jsonb,
+  p_unit_rents numeric[]
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $
+declare
+  v_owner uuid := auth.uid();
+  v_property public.properties%rowtype;
+  v_previous public.owner_subscriptions%rowtype;
+  v_has_previous boolean := false;
+  v_unit_count integer;
+  v_index integer;
+  v_rent numeric(14,2);
+  v_next public.owner_subscriptions%rowtype;
+  v_notification_id uuid;
+  v_message text;
+begin
+  if v_owner is null or not exists (
+    select 1 from public.profiles p where p.id = v_owner and lower(p.role) = 'owner'
+  ) then
+    raise exception 'Only a signed-in property owner can register a property.';
+  end if;
+
+  v_unit_count := coalesce(array_length(p_unit_rents, 1), 0);
+  if v_unit_count < 1 or v_unit_count > 500 then
+    raise exception 'A property must have between 1 and 500 units.';
+  end if;
+
+  foreach v_rent in array p_unit_rents loop
+    if v_rent is null or v_rent <= 0 then
+      raise exception 'Every unit must have a monthly rent greater than zero.';
+    end if;
+  end loop;
+
+  select * into v_previous
+  from public.owner_subscriptions s
+  where s.owner_id = v_owner
+  for update;
+  v_has_previous := found;
+
+  perform set_config('jumaa.suppress_subscription_change_notifications', 'on', true);
+
+  insert into public.properties (
+    owner_id, name, county, subcounty, location, address,
+    latitude, longitude, description, payment_method,
+    mpesa_till_number, mpesa_paybill_number, mpesa_account_number,
+    payments_enabled
+  ) values (
+    v_owner,
+    trim(coalesce(p_property->>'name', '')),
+    nullif(p_property->>'county', ''),
+    nullif(p_property->>'subcounty', ''),
+    nullif(p_property->>'location', ''),
+    nullif(p_property->>'address', ''),
+    nullif(p_property->>'latitude', '')::double precision,
+    nullif(p_property->>'longitude', '')::double precision,
+    coalesce(p_property->>'description', ''),
+    coalesce(p_property->>'payment_method', 'till'),
+    coalesce(p_property->>'mpesa_till_number', ''),
+    coalesce(p_property->>'mpesa_paybill_number', ''),
+    coalesce(p_property->>'mpesa_account_number', ''),
+    coalesce((p_property->>'payments_enabled')::boolean, false)
+  ) returning * into v_property;
+
+  for v_index in 1..v_unit_count loop
+    insert into public.units (
+      property_id, unit_number, unit_type, description, monthly_rent, status
+    ) values (
+      v_property.id, v_index::text, 'Apartment', '', p_unit_rents[v_index], 'vacant'
+    );
+  end loop;
+
+  perform set_config('jumaa.suppress_subscription_change_notifications', 'off', true);
+  perform public.refresh_jumaa_owner_subscription(v_owner);
+
+  select * into v_next
+  from public.owner_subscriptions s
+  where s.owner_id = v_owner;
+
+  if v_has_previous and (
+    v_previous.upcoming_monthly_rent is distinct from v_next.upcoming_monthly_rent
+    or v_previous.upcoming_monthly_fee is distinct from v_next.upcoming_monthly_fee
+  ) then
+    v_message := 'Your new property has been added to your JUMAA owner account. Your combined monthly rental value is now KES '
+      || to_char(v_next.upcoming_monthly_rent, 'FM999,999,990.00')
+      || ' and your upcoming monthly subscription is KES '
+      || to_char(v_next.upcoming_monthly_fee, 'FM999,999,990.00')
+      || '. The new amount takes effect at your next renewal. Your current paid period is unchanged.';
+
+    insert into public.notifications (
+      user_id, title, message, type, is_read, sender_type, sender_name
+    ) values (
+      v_owner, 'New property added to your JUMAA subscription', v_message,
+      'subscription_upcoming_change', false, 'jumaa', 'JUMAA'
+    ) returning id into v_notification_id;
+
+    update public.owner_subscriptions
+    set last_change_notification_at = now(),
+        last_change_notification_id = v_notification_id,
+        updated_at = now()
+    where id = v_next.id;
+  end if;
+
+  return to_jsonb(v_property);
+end;
+$;
+
+revoke all on function public.require_positive_jumaa_unit_rent() from public, anon, authenticated;
+revoke all on function public.create_owner_property_with_units(jsonb, numeric[]) from public, anon;
+grant execute on function public.create_owner_property_with_units(jsonb, numeric[]) to authenticated;
 
 create or replace function public.get_jumaa_account_access_state()
 returns jsonb
