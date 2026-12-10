@@ -696,6 +696,7 @@ begin
           credit_balance = greatest(v_credit - v_fee, 0),
           outstanding_balance = v_due,
           status = case when v_due = 0 then 'active' else 'past_due' end,
+          temporary_access_until = case when v_due = 0 then null else temporary_access_until end,
           paid_through_at = case when v_due = 0 then next_payment_at else paid_through_at end,
           next_payment_at = case when v_due = 0
             then (public.jumaa_add_months(next_payment_at::date, 1)::timestamp at time zone 'Africa/Nairobi')
@@ -819,6 +820,10 @@ begin
       status = case
         when v_sub.status in ('past_due','suspended') and v_outstanding = 0 then 'active'
         else v_sub.status
+      end,
+      temporary_access_until = case
+        when v_sub.status in ('past_due','suspended') and v_outstanding = 0 then null
+        else v_sub.temporary_access_until
       end,
       paid_through_at = case
         when v_sub.status in ('past_due','suspended') and v_outstanding = 0 then v_sub.next_payment_at
