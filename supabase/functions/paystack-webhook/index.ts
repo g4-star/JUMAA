@@ -112,7 +112,9 @@ Deno.serve(async (req: Request) => {
         `Advance credit remaining: KES ${ownerCredit.toLocaleString("en-KE")}. ` +
         (ownerOutstanding > 0
           ? `Remaining amount due: KES ${ownerOutstanding.toLocaleString("en-KE")}.`
-          : `Your next expected monthly payment is KES ${nextExpectedPayment.toLocaleString("en-KE")}.`);
+          : nextExpectedPayment > 0
+              ? `Your next expected monthly payment is KES ${nextExpectedPayment.toLocaleString("en-KE")}.`
+              : `Your advance credit covers the next renewal. Current credit: KES ${ownerCredit.toLocaleString("en-KE")}.`);
 
       const ownerNotificationResponse = await supabaseFetch("owner_notifications", {
         method: "POST",
