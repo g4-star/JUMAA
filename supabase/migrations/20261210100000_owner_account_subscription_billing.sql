@@ -1103,4 +1103,183 @@ grant execute on function public.grant_jumaa_owner_subscription_extension(uuid, 
 revoke all on function public.reject_jumaa_owner_subscription_extension(uuid, text) from public, anon;
 grant execute on function public.reject_jumaa_owner_subscription_extension(uuid, text) to authenticated;
 
+create or replace function public.jumaa_property_subscription_is_suspended(p_property_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $
+  select exists (
+    select 1
+    from public.properties p
+    join public.owner_subscriptions s on s.owner_id = p.owner_id
+    where p.id = p_property_id
+      and s.status = 'suspended'
+      and (s.temporary_access_until is null or s.temporary_access_until <= now())
+  );
+$;
+
+revoke all on function public.jumaa_property_subscription_is_suspended(uuid) from public, anon;
+grant execute on function public.jumaa_property_subscription_is_suspended(uuid) to authenticated, service_role;
+
+create or replace function public.jumaa_guard_suspended_property_writes()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $
+declare
+  v_user uuid := auth.uid();
+  v_role text;
+  v_property_id uuid;
+begin
+  if v_user is null or coalesce(auth.role(), '') = 'service_role' then
+    if tg_op = 'DELETE' then return old; end if;
+    return new;
+  end if;
+
+  select lower(p.role) into v_role
+  from public.profiles p where p.id = v_user;
+
+  if coalesce(v_role, '') not in ('owner','landlord','tenant') then
+    if tg_op = 'DELETE' then return old; end if;
+    return new;
+  end if;
+
+  if tg_op = 'DELETE' then
+    v_property_id := nullif(to_jsonb(old)->>'property_id', '')::uuid;
+  else
+    v_property_id := nullif(to_jsonb(new)->>'property_id', '')::uuid;
+  end if;
+
+  if v_property_id is not null
+     and public.jumaa_property_subscription_is_suspended(v_property_id) then
+    raise exception 'This property is in subscription-restricted mode. Only Messages and Settings remain available.';
+  end if;
+
+  if tg_op = 'DELETE' then return old; end if;
+  return new;
+end;
+$;
+
+create or replace function public.jumaa_guard_suspended_owner_property_writes()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $
+declare
+  v_user uuid := auth.uid();
+  v_role text;
+  v_owner uuid;
+begin
+  if v_user is null or coalesce(auth.role(), '') = 'service_role' then
+    if tg_op = 'DELETE' then return old; end if;
+    return new;
+  end if;
+
+  select lower(p.role) into v_role from public.profiles p where p.id = v_user;
+  if coalesce(v_role, '') not in ('owner','landlord','tenant') then
+    if tg_op = 'DELETE' then return old; end if;
+    return new;
+  end if;
+
+  if tg_op = 'DELETE' then
+    v_owner := old.owner_id;
+  else
+    v_owner := new.owner_id;
+  end if;
+
+  if exists (
+    select 1 from public.owner_subscriptions s
+    where s.owner_id = v_owner
+      and s.status = 'suspended'
+      and (s.temporary_access_until is null or s.temporary_access_until <= now())
+  ) then
+    raise exception 'This owner account is in subscription-restricted mode. Only Messages, Subscriptions and Settings remain available.';
+  end if;
+
+  if tg_op = 'DELETE' then return old; end if;
+  return new;
+end;
+$;
+
+revoke all on function public.jumaa_guard_suspended_property_writes() from public, anon, authenticated;
+revoke all on function public.jumaa_guard_suspended_owner_property_writes() from public, anon, authenticated;
+
+drop trigger if exists jumaa_guard_suspended_owner_property_writes on public.properties;
+create trigger jumaa_guard_suspended_owner_property_writes
+before insert or update or delete on public.properties
+for each row execute function public.jumaa_guard_suspended_owner_property_writes();
+
+do $
+declare
+  r record;
+  v_policy_tables text[] := array[
+    'booking_requests',
+    'bookings',
+    'maintenance_requests',
+    'payments',
+    'property_boosts',
+    'rent_charge_records',
+    'rent_collection_accounts',
+    'rent_payment_records',
+    'rent_reminders',
+    'rent_settings'
+  ];
+  v_table text;
+begin
+  for r in
+    select distinct c.table_name
+    from information_schema.columns c
+    join pg_class pc on pc.relname = c.table_name
+    join pg_namespace pn on pn.oid = pc.relnamespace and pn.nspname = 'public'
+    where c.table_schema = 'public'
+      and c.column_name = 'property_id'
+      and pc.relkind = 'r'
+      and c.table_name not in ('conversations','notifications','tenant_account_deletion_requests')
+  loop
+    execute format(
+      'drop trigger if exists jumaa_guard_suspended_property_writes on public.%I',
+      r.table_name
+    );
+    execute format(
+      'create trigger jumaa_guard_suspended_property_writes before insert or update or delete on public.%I for each row execute function public.jumaa_guard_suspended_property_writes()',
+      r.table_name
+    );
+  end loop;
+
+  foreach v_table in array v_policy_tables loop
+    if exists (
+      select 1
+      from pg_class pc
+      join pg_namespace pn on pn.oid = pc.relnamespace
+      where pn.nspname = 'public' and pc.relname = v_table
+        and pc.relkind = 'r' and pc.relrowsecurity
+    ) then
+      execute format('drop policy if exists jumaa_subscription_read_write_guard on public.%I', v_table);
+      execute format(
+        'create policy jumaa_subscription_read_write_guard on public.%I as restrictive for all to authenticated using (
+          not exists (
+            select 1 from public.profiles me
+            where me.id = (select auth.uid())
+              and lower(me.role) in (''owner'',''landlord'',''tenant'')
+          )
+          or not public.jumaa_property_subscription_is_suspended(property_id)
+        ) with check (
+          not exists (
+            select 1 from public.profiles me
+            where me.id = (select auth.uid())
+              and lower(me.role) in (''owner'',''landlord'',''tenant'')
+          )
+          or not public.jumaa_property_subscription_is_suspended(property_id)
+        )',
+        v_table
+      );
+    end if;
+  end loop;
+end;
+$;
+
 commit;
