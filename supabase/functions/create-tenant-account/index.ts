@@ -1,6 +1,7 @@
 import { corsHeaders } from '../_shared/cors.ts';
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
+const SUPABASE_ANON_KEY = Deno.env.get('SUPABASE_ANON_KEY')!;
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
 const BREVO_API_KEY = Deno.env.get('BREVO_API_KEY')!;
 const EMAIL_FROM =
@@ -65,6 +66,27 @@ Deno.serve(async (req) => {
     if (typeof caller?.id !== 'string' || !caller.id) {
       return new Response(JSON.stringify({ success: false, error: 'Authentication required.' }), {
         status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+
+    const accessResponse = await fetch(SUPABASE_URL + '/rest/v1/rpc/get_jumaa_access_mode', {
+      method: 'POST',
+      headers: {
+        apikey: SUPABASE_ANON_KEY,
+        Authorization: authorization,
+        'Content-Type': 'application/json',
+      },
+      body: '{}',
+    });
+    if (!accessResponse.ok) {
+      return new Response(JSON.stringify({ success: false, error: 'Could not verify subscription access.' }), {
+        status: 503, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+    const accessMode = await accessResponse.json();
+    if (accessMode === 'restricted') {
+      return new Response(JSON.stringify({ success: false, error: 'Account management is unavailable while the property owner subscription is suspended.' }), {
+        status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
     }
 
