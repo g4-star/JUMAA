@@ -15,6 +15,8 @@ create table if not exists public.owner_subscription_accounts (
   trial_started_at timestamptz not null default now(),
   trial_ends_at timestamptz not null default (now() + interval '30 days'),
   next_payment_at timestamptz not null default (now() + interval '30 days'),
+  billing_anchor_day smallint not null default (extract(day from (now() + interval '30 days'))::smallint)
+    check (billing_anchor_day between 1 and 31),
   credit_balance numeric(12,2) not null default 0 check (credit_balance >= 0),
   outstanding_balance numeric(12,2) not null default 0 check (outstanding_balance >= 0),
   extension_until timestamptz,
@@ -171,6 +173,43 @@ grant select on public.owner_subscription_accounts, public.owner_subscription_pa
 alter table public.notifications
   add column if not exists action_route text;
 
+create table if not exists public.owner_subscription_sync_runs (
+  owner_id uuid not null references public.profiles(id) on delete cascade,
+  transaction_id bigint not null,
+  created_at timestamptz not null default now(),
+  primary key(owner_id, transaction_id)
+);
+revoke all on public.owner_subscription_sync_runs from anon, authenticated;
+
+create or replace function public.jumaa_next_owner_billing_at(
+  p_current_due_at timestamptz,
+  p_anchor_day smallint
+)
+returns timestamptz
+language plpgsql
+immutable
+strict
+set search_path = ''
+as $
+declare
+  v_local timestamp;
+  v_next_month date;
+  v_last_day date;
+  v_next_local timestamp;
+begin
+  v_local := p_current_due_at at time zone 'Africa/Nairobi';
+  v_next_month := (date_trunc('month', v_local) + interval '1 month')::date;
+  v_last_day := (date_trunc('month', v_local) + interval '2 months - 1 day')::date;
+  v_next_local := v_next_month
+    + (least(p_anchor_day, extract(day from v_last_day)::integer) - 1)
+    + v_local::time;
+  return v_next_local at time zone 'Africa/Nairobi';
+end;
+$;
+
+revoke all on function public.jumaa_next_owner_billing_at(timestamptz, smallint) from public, anon;
+grant execute on function public.jumaa_next_owner_billing_at(timestamptz, smallint) to authenticated, service_role;
+
 create or replace function public.calculate_jumaa_owner_subscription_fee(p_monthly_rental_value numeric)
 returns numeric
 language sql
@@ -227,10 +266,11 @@ begin
     insert into public.owner_subscription_accounts (
       owner_id, monthly_rental_value, monthly_fee,
       next_monthly_rental_value, next_monthly_fee,
-      status, trial_started_at, trial_ends_at, next_payment_at
+      status, trial_started_at, trial_ends_at, next_payment_at, billing_anchor_day
     ) values (
       p_owner_id, v_total, v_fee, v_total, v_fee,
-      'trial', now(), now() + interval '30 days', now() + interval '30 days'
+      'trial', now(), now() + interval '30 days', now() + interval '30 days',
+      extract(day from ((now() + interval '30 days') at time zone 'Africa/Nairobi'))::smallint
     );
     return;
   end if;
@@ -296,44 +336,216 @@ begin
   end if;
 
   if v_old_owner is not null then
-    perform public.sync_jumaa_owner_subscription(v_old_owner);
+    insert into public.owner_subscription_sync_runs(owner_id, transaction_id)
+    values (v_old_owner, txid_current())
+    on conflict do nothing;
+    if found then
+      perform public.sync_jumaa_owner_subscription(v_old_owner);
+    end if;
   end if;
   if v_new_owner is not null and v_new_owner is distinct from v_old_owner then
-    perform public.sync_jumaa_owner_subscription(v_new_owner);
+    insert into public.owner_subscription_sync_runs(owner_id, transaction_id)
+    values (v_new_owner, txid_current())
+    on conflict do nothing;
+    if found then
+      perform public.sync_jumaa_owner_subscription(v_new_owner);
+    end if;
   end if;
+
+  delete from public.owner_subscription_sync_runs
+  where created_at < now() - interval '7 days';
 
   if tg_op = 'DELETE' then return old; end if;
   return new;
 end;
-$$;
+$;
 
 revoke all on function public.sync_jumaa_owner_subscription_trigger() from public, anon, authenticated;
 
 drop trigger if exists jumaa_owner_subscription_property_sync on public.properties;
-create trigger jumaa_owner_subscription_property_sync
-after insert or update of owner_id or delete on public.properties
+drop trigger if exists jumaa_owner_subscription_unit_sync on public.units;
+create constraint trigger jumaa_owner_subscription_property_sync
+after insert or update or delete on public.properties
+deferrable initially deferred
 for each row execute function public.sync_jumaa_owner_subscription_trigger();
 
-drop trigger if exists jumaa_owner_subscription_unit_sync on public.units;
-create trigger jumaa_owner_subscription_unit_sync
-after insert or update of property_id, monthly_rent, rent or delete on public.units
+create constraint trigger jumaa_owner_subscription_unit_sync
+after insert or update or delete on public.units
+deferrable initially deferred
 for each row execute function public.sync_jumaa_owner_subscription_trigger();
+
+-- Stop creating a second, property-scoped subscription for every new property.
+-- Existing subscriptions and payment history remain in place as legacy audit records.
+drop trigger if exists jumaa_create_property_subscription on public.properties;
+drop trigger if exists jumaa_sync_subscription_units on public.units;
 
 -- Backfill one combined account per current property owner. Legacy property
 -- subscriptions and payment history remain untouched and queryable.
-do $$
-declare r record;
+do $
+declare
+  r record;
 begin
+  -- Do not restart a free trial for existing owners. Preserve the latest
+  -- previously promised paid/trial-through date while moving to one owner bill.
   for r in
-    select distinct pr.owner_id
-    from public.properties pr
-    join public.profiles p on p.id = pr.owner_id
-    where p.role in ('owner','jumaa_owner')
+    select
+      s.owner_id,
+      max(s.subscription_ends_at) as latest_paid_through,
+      max(s.trial_ends_at) as latest_trial_through,
+      min(s.trial_started_at) as first_trial_started_at
+    from public.subscriptions s
+    group by s.owner_id
   loop
-    perform public.sync_jumaa_owner_subscription(r.owner_id);
+    update public.owner_subscription_accounts a
+    set trial_started_at = coalesce(r.first_trial_started_at, a.trial_started_at),
+        trial_ends_at = coalesce(r.latest_trial_through, a.trial_ends_at),
+        next_payment_at = greatest(
+          coalesce(r.latest_paid_through, r.latest_trial_through, now()),
+          now()
+        ),
+        billing_anchor_day = extract(day from (
+          greatest(coalesce(r.latest_paid_through, r.latest_trial_through, now()), now())
+          at time zone 'Africa/Nairobi'
+        ))::smallint,
+        status = case
+          when r.latest_paid_through > now() then 'active'
+          when r.latest_trial_through > now() then 'trial'
+          else 'past_due'
+        end,
+        outstanding_balance = greatest(a.next_monthly_fee - a.credit_balance, 0),
+        updated_at = now()
+    where a.owner_id = r.owner_id;
   end loop;
 end;
-$$;
+$;
+
+create table if not exists public.owner_subscription_credit_adjustments (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null references public.profiles(id) on delete restrict,
+  legacy_credit_before numeric(12,2) not null,
+  approved_amount numeric(12,2) not null check (approved_amount >= 0),
+  rejected_amount numeric(12,2) not null check (rejected_amount >= 0),
+  credit_balance_after numeric(12,2) not null check (credit_balance_after >= 0),
+  reason text not null check (length(trim(reason)) >= 5),
+  admin_id uuid not null references public.profiles(id) on delete restrict,
+  created_at timestamptz not null default now()
+);
+alter table public.owner_subscription_credit_adjustments enable row level security;
+drop policy if exists "Owners and JUMAA admins can view owner subscription credit adjustments"
+  on public.owner_subscription_credit_adjustments;
+create policy "Owners and JUMAA admins can view owner subscription credit adjustments"
+on public.owner_subscription_credit_adjustments for select to authenticated
+using (
+  owner_id = (select auth.uid())
+  or exists (select 1 from public.profiles p where p.id = (select auth.uid()) and p.role = 'jumaa_owner')
+);
+revoke insert, update, delete on public.owner_subscription_credit_adjustments from anon, authenticated;
+grant select on public.owner_subscription_credit_adjustments to authenticated;
+
+create or replace function public.review_jumaa_legacy_owner_subscription_credit(
+  p_owner_id uuid,
+  p_approved_amount numeric,
+  p_reason text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $
+declare
+  v_admin uuid := auth.uid();
+  v_pending numeric(12,2);
+  v_credit_after numeric(12,2);
+  v_adjustment_id uuid;
+  v_notification_id uuid;
+begin
+  if v_admin is null or not exists (
+    select 1 from public.profiles p where p.id = v_admin and p.role = 'jumaa_owner'
+  ) then
+    raise exception 'Only the JUMAA platform owner can review historical credit.';
+  end if;
+  if p_reason is null or length(trim(p_reason)) < 5 then
+    raise exception 'Please provide a reason of at least five characters.';
+  end if;
+  if p_approved_amount is null or p_approved_amount < 0 then
+    raise exception 'Approved credit must be zero or greater.';
+  end if;
+
+  select coalesce(sum(greatest(
+    coalesce(legacy_credit_amount,0) - coalesce(legacy_credit_reviewed_amount,0), 0
+  )),0)
+  into v_pending
+  from public.subscriptions
+  where owner_id = p_owner_id
+  for update;
+
+  if p_approved_amount > v_pending then
+    raise exception 'Approved credit cannot exceed the pending historical credit.';
+  end if;
+
+  update public.subscriptions
+  set legacy_credit_reviewed_amount = coalesce(legacy_credit_amount,0),
+      legacy_credit_reviewed_at = now(),
+      legacy_credit_reviewed_by = v_admin
+  where owner_id = p_owner_id
+    and coalesce(legacy_credit_amount,0) > coalesce(legacy_credit_reviewed_amount,0);
+
+  update public.owner_subscription_accounts
+  set credit_balance = credit_balance + p_approved_amount,
+      outstanding_balance = greatest(next_monthly_fee - (credit_balance + p_approved_amount), 0),
+      updated_at = now()
+  where owner_id = p_owner_id
+  returning credit_balance into v_credit_after;
+
+  if v_credit_after is null then
+    raise exception 'Owner subscription account not found.';
+  end if;
+
+  insert into public.owner_subscription_credit_adjustments (
+    owner_id, legacy_credit_before, approved_amount, rejected_amount,
+    credit_balance_after, reason, admin_id
+  ) values (
+    p_owner_id, v_pending, p_approved_amount,
+    greatest(v_pending - p_approved_amount,0),
+    v_credit_after, trim(p_reason), v_admin
+  ) returning id into v_adjustment_id;
+
+  insert into public.owner_subscription_ledger (
+    owner_id, entry_type, amount, amount_applied, credit_balance_after,
+    next_payment_at_after, description
+  ) select
+    p_owner_id, 'admin_adjustment', p_approved_amount, 0, v_credit_after,
+    next_payment_at, 'JUMAA administrator approved historical property subscription credit after review.'
+  from public.owner_subscription_accounts where owner_id = p_owner_id;
+
+  insert into public.notifications (
+    user_id, title, message, type, is_read, sender_type, sender_name, action_route
+  ) values (
+    p_owner_id,
+    'JUMAA historical subscription credit reviewed',
+    'Your historical subscription credit review is complete. Approved: KSh '
+      || to_char(p_approved_amount, 'FM999,999,999,990.00')
+      || '. Not approved: KSh '
+      || to_char(greatest(v_pending - p_approved_amount,0), 'FM999,999,999,990.00')
+      || '. Approved credit is now available in your JUMAA subscription account.',
+    'subscription_credit_review',
+    false, 'jumaa', 'JUMAA', 'subscription'
+  ) returning id into v_notification_id;
+
+  return jsonb_build_object(
+    'success', true,
+    'adjustment_id', v_adjustment_id,
+    'notification_id', v_notification_id,
+    'legacy_credit_before', v_pending,
+    'approved_amount', p_approved_amount,
+    'rejected_amount', greatest(v_pending - p_approved_amount,0),
+    'credit_balance_after', v_credit_after
+  );
+end;
+$;
+
+revoke all on function public.review_jumaa_legacy_owner_subscription_credit(uuid, numeric, text) from public, anon;
+grant execute on function public.review_jumaa_legacy_owner_subscription_credit(uuid, numeric, text) to authenticated;
 
 create or replace function public.apply_jumaa_owner_subscription_credit()
 returns integer
@@ -357,7 +569,7 @@ begin
     update public.owner_subscription_accounts
     set credit_balance = credit_balance - next_monthly_fee,
         monthly_fee = next_monthly_fee,
-        next_payment_at = date_trunc('day', next_payment_at) + interval '1 month',
+        next_payment_at = public.jumaa_next_owner_billing_at(next_payment_at, billing_anchor_day),
         status = 'active',
         extension_until = null,
         extension_reason = null,
@@ -633,7 +845,7 @@ begin
       v_funds := v_funds - v_fee;
       v_applied := v_applied + v_fee;
       v_months := v_months + 1;
-      v_due := (date_trunc('day', v_due) + interval '1 month');
+      v_due := public.jumaa_next_owner_billing_at(v_due, v_account.billing_anchor_day);
       v_fee := v_account.next_monthly_fee;
     end loop;
   end if;
