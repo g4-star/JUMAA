@@ -71,6 +71,7 @@ A live schema audit found **199 existing units with no positive monthly rent rec
 2. Apply both migrations to a staging project first. The new migration creates owner-level tables, policies, triggers, access RPCs, credit-review RPCs and the minute-level maintenance job when `pg_cron` is available.
 3. Deploy these Edge Functions after the migrations:
    - `initialize-owner-subscription-payment`
+   - retired `initialize-subscription-payment` (returns HTTP 410 so old clients cannot start a property-scoped charge)
    - updated `paystack-webhook`
    - updated `subscription-reminders`
    - existing `send-jumaa-notification` (retain the configured notification webhook)
