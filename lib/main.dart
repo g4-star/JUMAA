@@ -1204,7 +1204,7 @@ class _DashboardPageState extends State<DashboardPage> {
         }
       },
       child: Scaffold(
-      body: IndexedStack(index: currentIndex, children: visiblePages),
+      body: IndexedStack(index: currentIndex, children: pages),
       bottomNavigationBar: NavigationBarTheme(
         data: const NavigationBarThemeData(
           height: 64,
@@ -10181,7 +10181,7 @@ class _TenantDashboardPageState extends State<TenantDashboardPage> {
         }
       },
       child: Scaffold(
-      body: IndexedStack(index: currentIndex, children: pages),
+      body: IndexedStack(index: currentIndex, children: visiblePages),
       bottomNavigationBar: NavigationBarTheme(
         data: const NavigationBarThemeData(
           height: 62,
