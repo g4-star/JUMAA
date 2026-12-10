@@ -59,6 +59,18 @@ class _OwnerSubscriptionPageState extends State<OwnerSubscriptionPage>
   double get _suggestedPayment =>
       _amountDue > 0 ? _amountDue : _nextExpectedPayment;
 
+  int get _unitsMissingRent => _properties.fold<int>(
+        0,
+        (count, property) {
+          final units = (property['units'] as List?) ?? const [];
+          return count +
+              units.where((unit) {
+                if (unit is! Map) return true;
+                return _number(unit['monthly_rent']) <= 0;
+              }).length;
+        },
+      );
+
   String _money(dynamic value) {
     final amount = _number(value);
     return 'KSh ${amount.toStringAsFixed(2)}';
@@ -520,6 +532,34 @@ class _OwnerSubscriptionPageState extends State<OwnerSubscriptionPage>
                         ),
                       ),
                       const SizedBox(height: 12),
+                      if (_unitsMissingRent > 0) ...[
+                        Card(
+                          color: Theme.of(context).colorScheme.errorContainer,
+                          child: Padding(
+                            padding: const EdgeInsets.all(15),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Icon(
+                                  Icons.warning_amber_rounded,
+                                  color: Theme.of(context).colorScheme.onErrorContainer,
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    '$_unitsMissingRent unit(s) do not have a monthly rent recorded. Your combined rental value and upcoming subscription may be incomplete. Open Properties, choose the property, then Manage Units and edit each affected unit with its actual monthly rent. Vacant units must also have their rent recorded.',
+                                    style: TextStyle(
+                                      color: Theme.of(context).colorScheme.onErrorContainer,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                      ],
                       Card(
                         child: Padding(
                           padding: const EdgeInsets.all(16),
