@@ -66,7 +66,7 @@ class _OwnerSubscriptionPageState extends State<OwnerSubscriptionPage>
           return count +
               units.where((unit) {
                 if (unit is! Map) return true;
-                return _number(unit['monthly_rent']) <= 0;
+                return _number(unit['monthly_rent'] ?? unit['rent']) <= 0;
               }).length;
         },
       );
