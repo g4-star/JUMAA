@@ -862,6 +862,7 @@ begin
     end if;
     return 'full';
   elsif v_role = 'tenant' then
+    perform public.enforce_jumaa_owner_subscription_suspensions();
     select osa.status, osa.next_payment_at, osa.extension_until, osa.missing_rent_unit_count
       into v_status, v_due, v_extension, v_missing
     from public.tenants t
@@ -878,6 +879,7 @@ begin
     end if;
     return 'full';
   elsif v_role = 'landlord' then
+    perform public.enforce_jumaa_owner_subscription_suspensions();
     select count(*),
       count(*) filter (where
         coalesce(osa.status, 'active') <> 'suspended'
