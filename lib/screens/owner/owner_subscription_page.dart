@@ -19,6 +19,7 @@ class _OwnerSubscriptionPageState extends State<OwnerSubscriptionPage> {
   String? _error;
   Map<String, dynamic>? _account;
   List<Map<String, dynamic>> _payments = [];
+  List<Map<String, dynamic>> _ledger = [];
 
   double _number(dynamic value) =>
       double.tryParse(value?.toString() ?? '') ?? 0;
@@ -68,11 +69,18 @@ class _OwnerSubscriptionPageState extends State<OwnerSubscriptionPage> {
           .eq('owner_id', user.id)
           .order('created_at', ascending: false)
           .limit(30);
+      final ledgerRows = await _supabase
+          .from('owner_subscription_ledger')
+          .select('entry_type,amount,amount_applied,credit_balance_after,description,created_at')
+          .eq('owner_id', user.id)
+          .order('created_at', ascending: false)
+          .limit(30);
 
       if (!mounted) return;
       setState(() {
         _account = Map<String, dynamic>.from(rows);
         _payments = List<Map<String, dynamic>>.from(paymentRows);
+        _ledger = List<Map<String, dynamic>>.from(ledgerRows);
         _amountController.text = _amountDue.toStringAsFixed(0);
         _loading = false;
       });
@@ -340,8 +348,31 @@ class _OwnerSubscriptionPageState extends State<OwnerSubscriptionPage> {
                               color: payment['status'] == 'successful' ? Colors.green : Colors.orange,
                             ),
                             title: Text(_money(payment['amount']), style: const TextStyle(fontWeight: FontWeight.w700)),
-                            subtitle: Text('${payment['reference'] ?? 'Payment'} • ${_date(payment['paid_at'] ?? payment['created_at'])}'),
+                            subtitle: Text(
+                              '${payment['reference'] ?? 'Payment'} • ${_date(payment['paid_at'] ?? payment['created_at'])}\n'
+                              'Applied: ${_money(payment['amount_applied'])} • Credit added: ${_money(payment['credit_generated'])}',
+                            ),
                             trailing: Text((payment['status'] ?? 'pending').toString().toUpperCase(), style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w800)),
+                          ),
+                        )),
+                      const Padding(
+                        padding: EdgeInsets.fromLTRB(4, 18, 4, 8),
+                        child: Text('SUBSCRIPTION ACCOUNT ACTIVITY', style: TextStyle(fontWeight: FontWeight.w800)),
+                      ),
+                      if (_ledger.isEmpty)
+                        const Card(child: ListTile(title: Text('No account activity yet.')))
+                      else
+                        ..._ledger.map((entry) => Card(
+                          elevation: 0,
+                          child: ListTile(
+                            leading: const Icon(Icons.receipt_long_outlined),
+                            title: Text(
+                              '${_money(entry['amount'])} • ${(entry['entry_type'] ?? '').toString().replaceAll('_', ' ').toUpperCase()}',
+                              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                            ),
+                            subtitle: Text(
+                              '${entry['description'] ?? ''}\nCredit after entry: ${_money(entry['credit_balance_after'])} • ${_date(entry['created_at'])}',
+                            ),
                           ),
                         )),
                     ],
