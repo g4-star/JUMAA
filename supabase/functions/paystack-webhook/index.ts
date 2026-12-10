@@ -100,14 +100,19 @@ Deno.serve(async (req: Request) => {
         return jsonResponse({ success: true, received: true, processed: false, reason: "already_processed", reference });
       }
 
-      const ownerNotificationTitle = Number(ownerSettlement.outstanding_balance ?? 0) > 0
+      const ownerOutstanding = Number(ownerSettlement.outstanding_balance ?? 0);
+      const ownerCredit = Number(ownerSettlement.credit_balance ?? 0);
+      const nextExpectedPayment = Number(ownerSettlement.next_expected_payment ?? 0);
+      const ownerNotificationTitle = ownerOutstanding > 0
         ? "JUMAA subscription payment received"
         : "JUMAA subscription payment confirmed";
       const ownerNotificationMessage =
         `We received KES ${Number(ownerPayment.amount).toLocaleString("en-KE")}. ` +
         `Applied to your outstanding subscription: KES ${Number(ownerSettlement.amount_applied ?? 0).toLocaleString("en-KE")}. ` +
-        `Advance credit: KES ${Number(ownerSettlement.credit_balance ?? 0).toLocaleString("en-KE")}. ` +
-        `Remaining amount due: KES ${Number(ownerSettlement.outstanding_balance ?? 0).toLocaleString("en-KE")}.`;
+        `Advance credit remaining: KES ${ownerCredit.toLocaleString("en-KE")}. ` +
+        (ownerOutstanding > 0
+          ? `Remaining amount due: KES ${ownerOutstanding.toLocaleString("en-KE")}.`
+          : `Your next expected monthly payment is KES ${nextExpectedPayment.toLocaleString("en-KE")}.`);
 
       const ownerNotificationResponse = await supabaseFetch("owner_notifications", {
         method: "POST",
