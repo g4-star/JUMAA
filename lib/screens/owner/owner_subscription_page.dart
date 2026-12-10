@@ -120,11 +120,18 @@ class _OwnerSubscriptionPageState extends State<OwnerSubscriptionPage> {
           0,
           (sum, unit) => sum + _unitRent(unit),
         );
+        final unitBreakdown = propertyUnits.map((unit) => {
+          'unit_number': unit['unit_number']?.toString() ?? 'Unit',
+          'monthly_rent': _unitRent(unit),
+          'status': unit['status']?.toString() ?? 'unknown',
+        }).toList();
+
         breakdown.add({
           'id': id,
           'name': property['name']?.toString() ?? 'Property',
           'unit_count': propertyUnits.length,
           'monthly_rent': rent,
+          'units': unitBreakdown,
         });
       }
 
@@ -213,13 +220,31 @@ class _OwnerSubscriptionPageState extends State<OwnerSubscriptionPage> {
   }
 
   Widget _propertyCard(Map<String, dynamic> property) {
+    final units = List<Map<String, dynamic>>.from(
+      (property['units'] as List?) ?? const [],
+    );
     return Card(
       margin: const EdgeInsets.only(bottom: 9),
-      child: ListTile(
+      child: ExpansionTile(
         leading: const CircleAvatar(child: Icon(Icons.apartment_outlined)),
-        title: Text(property['name']?.toString() ?? 'Property', style: const TextStyle(fontWeight: FontWeight.w700)),
+        title: Text(
+          property['name']?.toString() ?? 'Property',
+          style: const TextStyle(fontWeight: FontWeight.w700),
+        ),
         subtitle: Text('${property['unit_count']} rentable units'),
-        trailing: Text(_money(property['monthly_rent']), style: const TextStyle(fontWeight: FontWeight.w800)),
+        trailing: Text(
+          _money(property['monthly_rent']),
+          style: const TextStyle(fontWeight: FontWeight.w800),
+        ),
+        children: units.map((unit) => ListTile(
+          dense: true,
+          title: Text('Unit ${unit['unit_number']}'),
+          subtitle: Text((unit['status'] ?? 'unknown').toString()),
+          trailing: Text(
+            _money(unit['monthly_rent']),
+            style: const TextStyle(fontWeight: FontWeight.w700),
+          ),
+        )).toList(),
       ),
     );
   }
