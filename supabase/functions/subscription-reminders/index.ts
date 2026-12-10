@@ -291,7 +291,7 @@ Deno.serve(async (req: Request) => {
           (event.reminder_key === "suspended" &&
             (subscription.status !== "suspended" || extensionStillActive)) ||
           (event.reminder_key === "overdue_12h" &&
-            !["past_due", "suspended"].includes(String(subscription.status))) ||
+            (!["past_due", "suspended"].includes(String(subscription.status)) || extensionStillActive)) ||
           (event.reminder_key === "extension_24h" &&
             (!extensionStillActive || Number(subscription.outstanding_balance ?? 0) <= 0)) ||
           (event.reminder_key === "extension_expired" &&
