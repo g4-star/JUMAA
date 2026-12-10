@@ -142,6 +142,26 @@ Deno.serve(async (req: Request) => {
     // committed atomically and is never rolled back by a notification outage.
     if (notificationId) {
       try {
+        const webhookSecretResponse = await fetch(
+          `${SUPABASE_URL}/rest/v1/rpc/get_jumaa_notification_webhook_secret`,
+          {
+            method: "POST",
+            headers: {
+              apikey: SUPABASE_SERVICE_ROLE_KEY,
+              Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
+              "Content-Type": "application/json",
+            },
+            body: "{}",
+          },
+        );
+        if (!webhookSecretResponse.ok) {
+          throw new Error("Could not load the notification webhook credential.");
+        }
+        const webhookSecret = await webhookSecretResponse.json();
+        if (typeof webhookSecret !== "string" || webhookSecret.length < 32) {
+          throw new Error("The notification webhook credential is not configured.");
+        }
+
         const deliveryResponse = await fetch(
           `${SUPABASE_URL}/functions/v1/send-jumaa-notification`,
           {
@@ -149,6 +169,7 @@ Deno.serve(async (req: Request) => {
             headers: {
               apikey: SUPABASE_SERVICE_ROLE_KEY,
               Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
+              "x-jumaa-notification-secret": webhookSecret,
               "Content-Type": "application/json",
             },
             body: JSON.stringify({ owner_notification_id: notificationId }),
