@@ -18,6 +18,9 @@ on:
       - 'supabase/functions/send-jumaa-notification/**'
       - 'supabase/functions/delete-tenant-account/**'
       - 'supabase/functions/paystack-webhook/**'
+      - 'supabase/functions/initialize-owner-subscription-payment/**'
+      - 'supabase/functions/initialize-subscription-payment/**'
+      - 'supabase/functions/subscription-reminders/**'
       - 'supabase/functions/_shared/**'
       - 'supabase/config.toml'
 
