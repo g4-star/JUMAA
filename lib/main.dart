@@ -9445,11 +9445,22 @@ class _TenantDashboardPageState extends State<TenantDashboardPage> {
   bool _subscriptionRestricted = false;
   final JumaaSubscriptionAccessService _subscriptionAccess =
       const JumaaSubscriptionAccessService();
+  Timer? _subscriptionAccessTimer;
 
   @override
   void initState() {
     super.initState();
     _refreshSubscriptionAccess();
+    _subscriptionAccessTimer = Timer.periodic(
+      const Duration(seconds: 30),
+      (_) => _refreshSubscriptionAccess(),
+    );
+  }
+
+  @override
+  void dispose() {
+    _subscriptionAccessTimer?.cancel();
+    super.dispose();
   }
 
   Future<void> _refreshSubscriptionAccess() async {
