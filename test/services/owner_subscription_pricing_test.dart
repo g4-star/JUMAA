@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:apartment_app/services/owner_subscription_pricing.dart';
+import 'package:jumaa/services/owner_subscription_pricing.dart';
 
 void main() {
   group('OwnerSubscriptionPricing.monthlyFeeFor', () {
