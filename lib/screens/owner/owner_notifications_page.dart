@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../main.dart' show OpenNestStore;
 
@@ -16,41 +15,11 @@ class _OwnerNotificationsPageState extends State<OwnerNotificationsPage> {
   bool _loading = true;
   String? _error;
   List<Map<String, dynamic>> _notifications = [];
-  RealtimeChannel? _notificationChannel;
 
   @override
   void initState() {
     super.initState();
-    _subscribeToNotifications();
     _loadNotifications();
-  }
-
-  void _subscribeToNotifications() {
-    final userId = OpenNestStore.supabase.auth.currentUser?.id;
-    if (userId == null) return;
-
-    _notificationChannel = OpenNestStore.supabase
-        .channel('owner_notifications_$userId')
-        .onPostgresChanges(
-          event: PostgresChangeEvent.insert,
-          schema: 'public',
-          table: 'notifications',
-          callback: (payload) {
-            if (payload.newRecord['user_id']?.toString() == userId) {
-              unawaited(_loadNotifications());
-            }
-          },
-        )
-        .subscribe();
-  }
-
-  @override
-  void dispose() {
-    final channel = _notificationChannel;
-    if (channel != null) {
-      unawaited(OpenNestStore.supabase.removeChannel(channel));
-    }
-    super.dispose();
   }
 
   Future<void> _loadNotifications() async {
