@@ -873,6 +873,10 @@ begin
     'credit_generated', v_remaining,
     'credit_balance', v_credit,
     'outstanding_balance', v_outstanding,
+    'next_expected_payment', greatest(
+      coalesce(v_sub.upcoming_monthly_fee, v_sub.current_monthly_fee, 0) - v_credit,
+      0
+    ),
     'subscription_status', case when v_outstanding = 0 then 'active' else v_sub.status end,
     'receipt_number', v_receipt
   );
