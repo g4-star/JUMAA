@@ -9545,10 +9545,17 @@ class _TenantDashboardPageState extends State<TenantDashboardPage> {
   Future<void> _selectPage(int index) async {
     if (!mounted) return;
     final wasRestricted = _subscriptionRestricted;
-    final restricted = await _subscriptionAccess.isRestricted(
+    final restrictedResult = await _subscriptionAccess.isRestricted(
       client: OpenNestStore.supabase,
     );
     if (!mounted) return;
+    if (restrictedResult == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not verify subscription access. Check your connection and try again.')),
+      );
+      return;
+    }
+    final restricted = restrictedResult;
 
     if (restricted) {
       final nextIndex = wasRestricted
