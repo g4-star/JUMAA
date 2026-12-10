@@ -138,7 +138,7 @@ async function processOwnerSubscriptionReminders() {
         Number(account.missing_rent_unit_count ?? 0) > 0 ||
         String(account.status) === "cancelled" ||
         (String(event.event_type) === "extension_ending"
-          ? extensionExpiry === null || extensionExpiry !== eventDueAt
+          ? extensionExpiry === null || extensionExpiry !== eventDueAt || extensionExpiry <= Date.now()
           : accountDueAt > eventDueAt);
       if (isObsolete) {
         await db(`owner_subscription_reminder_events?id=eq.${encodeURIComponent(event.id)}`, {
