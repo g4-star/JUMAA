@@ -1,0 +1,36 @@
+name: Supabase Notification Functions CI
+
+on:
+  pull_request:
+    paths:
+      - 'supabase/functions/send-jumaa-notification/**'
+      - 'supabase/functions/paystack-webhook/**'
+      - 'supabase/functions/_shared/**'
+      - 'supabase/config.toml'
+  push:
+    branches:
+      - feature/property-based-subscription-billing
+    paths:
+      - 'supabase/functions/send-jumaa-notification/**'
+      - 'supabase/functions/paystack-webhook/**'
+      - 'supabase/functions/_shared/**'
+      - 'supabase/config.toml'
+
+jobs:
+  deno-check:
+    name: Type-check notification Edge Functions
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Type-check notification functions
+        run: |
+          deno check \
+            supabase/functions/send-jumaa-notification/index.ts \
+            supabase/functions/paystack-webhook/index.ts
