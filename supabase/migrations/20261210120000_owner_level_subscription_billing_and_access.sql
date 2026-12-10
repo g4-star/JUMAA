@@ -198,7 +198,8 @@ language plpgsql
 immutable
 strict
 set search_path = ''
-as $\1declare
+as $$
+declare
   v_local timestamp;
   v_next_month date;
   v_last_day date;
@@ -212,7 +213,7 @@ begin
     + v_local::time;
   return v_next_local at time zone 'Africa/Nairobi';
 end;
-$\1
+$$;
 revoke all on function public.jumaa_next_owner_billing_at(timestamptz, smallint) from public, anon;
 grant execute on function public.jumaa_next_owner_billing_at(timestamptz, smallint) to authenticated, service_role;
 
@@ -482,7 +483,7 @@ begin
   if tg_op = 'DELETE' then return old; end if;
   return new;
 end;
-$\1
+$$;
 revoke all on function public.sync_jumaa_owner_subscription_trigger() from public, anon, authenticated;
 
 drop trigger if exists jumaa_owner_subscription_property_sync on public.properties;
@@ -511,7 +512,7 @@ revoke all on function public.review_jumaa_legacy_subscription_credit(uuid, nume
 
 -- Backfill one combined account per current property owner. Legacy property
 -- subscriptions and payment history remain untouched and queryable.
-do $
+do $$
 declare
   r record;
 begin
@@ -552,8 +553,8 @@ begin
     where a.owner_id = r.owner_id;
   end loop;
 end;
-$\1
-do $
+$$;
+do $$
 declare
   r record;
   v_credit_after numeric(12,2);
@@ -627,7 +628,8 @@ returns jsonb
 language plpgsql
 security definer
 set search_path = public, pg_temp
-as $\1declare
+as $$
+declare
   v_admin uuid := auth.uid();
   v_pending numeric(12,2);
   v_credit_after numeric(12,2);
@@ -722,7 +724,7 @@ begin
     'credit_balance_after', v_credit_after
   );
 end;
-$\1
+$$;
 revoke all on function public.review_jumaa_legacy_owner_subscription_credit(uuid, numeric, text) from public, anon;
 grant execute on function public.review_jumaa_legacy_owner_subscription_credit(uuid, numeric, text) to authenticated;
 
@@ -731,7 +733,8 @@ returns integer
 language plpgsql
 security definer
 set search_path = public, pg_temp
-as $\1declare
+as $$
+declare
   r record;
   v_applied integer := 0;
 begin
@@ -772,7 +775,7 @@ begin
   end loop;
   return v_applied;
 end;
-$\1
+$$;
 revoke all on function public.apply_jumaa_owner_subscription_credit() from public, anon, authenticated;
 grant execute on function public.apply_jumaa_owner_subscription_credit() to service_role;
 
@@ -831,7 +834,8 @@ returns integer
 language plpgsql
 security definer
 set search_path = public, pg_temp
-as $\1declare
+as $$
+declare
   v_owner uuid := auth.uid();
   v_requested integer;
   v_distinct integer;
@@ -880,7 +884,7 @@ begin
   end if;
   return v_updated;
 end;
-$\1
+$$;
 revoke all on function public.update_jumaa_owner_unit_rents(jsonb) from public, anon;
 grant execute on function public.update_jumaa_owner_unit_rents(jsonb) to authenticated;
 
@@ -1293,7 +1297,7 @@ grant execute on function public.claim_jumaa_owner_subscription_reminder(uuid) t
 -- Create the minute-level suspension worker when pg_cron is available.
 -- The access RPC also enforces the same rule at login/navigation, so a missing
 -- scheduler cannot grant an overdue account continued full access.
-do $
+do $$
 begin
   begin
     if not exists (select 1 from pg_extension where extname = 'pg_cron') then
