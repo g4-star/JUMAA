@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -265,6 +267,37 @@ class _LandlordDashboardPageState extends State<LandlordDashboardPage> {
     }
   }
 
+  Future<void> _handleBackNavigation() async {
+    // Refresh server-side subscription state before choosing the back target.
+    await _loadSubscriptionAccess();
+    if (!mounted) return;
+
+    if (_subscriptionRestricted) {
+      if (_currentIndex != 4) {
+        setState(() => _currentIndex = 4);
+      } else {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(
+              content: Text('Only Messages and Settings remain available while the owner subscription is suspended.'),
+            ),
+          );
+      }
+      return;
+    }
+
+    if (_currentIndex != 0) {
+      setState(() => _currentIndex = 0);
+    } else {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(content: Text('You are already on your landlord dashboard.')),
+        );
+    }
+  }
+
   Future<void> _openPage(int index) async {
     debugPrint('LANDLORD NAV DEBUG: _openPage called with index=$index');
 
@@ -361,15 +394,7 @@ class _LandlordDashboardPageState extends State<LandlordDashboardPage> {
       canPop: false,
       onPopInvokedWithResult: (didPop, result) {
         if (didPop) return;
-        if (_currentIndex != 0) {
-          setState(() => _currentIndex = 0);
-        } else {
-          ScaffoldMessenger.of(context)
-            ..hideCurrentSnackBar()
-            ..showSnackBar(
-              const SnackBar(content: Text('You are already on your landlord dashboard.')),
-            );
-        }
+        unawaited(_handleBackNavigation());
       },
       child: Scaffold(
       body: IndexedStack(index: _currentIndex, children: pages),
