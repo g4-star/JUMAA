@@ -194,8 +194,7 @@ language plpgsql
 immutable
 strict
 set search_path = ''
-as $
-declare
+as $\1declare
   v_local timestamp;
   v_next_month date;
   v_last_day date;
@@ -209,8 +208,7 @@ begin
     + v_local::time;
   return v_next_local at time zone 'Africa/Nairobi';
 end;
-$;
-
+$\1
 revoke all on function public.jumaa_next_owner_billing_at(timestamptz, smallint) from public, anon;
 grant execute on function public.jumaa_next_owner_billing_at(timestamptz, smallint) to authenticated, service_role;
 
@@ -476,8 +474,7 @@ begin
   if tg_op = 'DELETE' then return old; end if;
   return new;
 end;
-$;
-
+$\1
 revoke all on function public.sync_jumaa_owner_subscription_trigger() from public, anon, authenticated;
 
 drop trigger if exists jumaa_owner_subscription_property_sync on public.properties;
@@ -540,8 +537,7 @@ begin
     where a.owner_id = r.owner_id;
   end loop;
 end;
-$;
-
+$\1
 create table if not exists public.owner_subscription_credit_adjustments (
   id uuid primary key default gen_random_uuid(),
   owner_id uuid not null references public.profiles(id) on delete restrict,
@@ -574,8 +570,7 @@ returns jsonb
 language plpgsql
 security definer
 set search_path = public, pg_temp
-as $
-declare
+as $\1declare
   v_admin uuid := auth.uid();
   v_pending numeric(12,2);
   v_credit_after numeric(12,2);
@@ -669,8 +664,7 @@ begin
     'credit_balance_after', v_credit_after
   );
 end;
-$;
-
+$\1
 revoke all on function public.review_jumaa_legacy_owner_subscription_credit(uuid, numeric, text) from public, anon;
 grant execute on function public.review_jumaa_legacy_owner_subscription_credit(uuid, numeric, text) to authenticated;
 
@@ -679,8 +673,7 @@ returns integer
 language plpgsql
 security definer
 set search_path = public, pg_temp
-as $
-declare
+as $\1declare
   r record;
   v_applied integer := 0;
 begin
@@ -721,8 +714,7 @@ begin
   end loop;
   return v_applied;
 end;
-$;
-
+$\1
 revoke all on function public.apply_jumaa_owner_subscription_credit() from public, anon, authenticated;
 grant execute on function public.apply_jumaa_owner_subscription_credit() to service_role;
 
@@ -781,8 +773,7 @@ returns integer
 language plpgsql
 security definer
 set search_path = public, pg_temp
-as $
-declare
+as $\1declare
   v_owner uuid := auth.uid();
   v_requested integer;
   v_distinct integer;
@@ -831,8 +822,7 @@ begin
   end if;
   return v_updated;
 end;
-$;
-
+$\1
 revoke all on function public.update_jumaa_owner_unit_rents(jsonb) from public, anon;
 grant execute on function public.update_jumaa_owner_unit_rents(jsonb) to authenticated;
 
