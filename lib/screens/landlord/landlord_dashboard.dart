@@ -12,6 +12,7 @@ import 'landlord_messages_page.dart';
 import 'landlord_payments_page.dart';
 import 'landlord_notifications_page.dart';
 import 'landlord_settings_page.dart';
+import '../../services/jumaa_subscription_access_service.dart';
 
 class LandlordDashboardPage extends StatefulWidget {
   final Landlord landlord;
@@ -35,6 +36,9 @@ class _LandlordDashboardPageState extends State<LandlordDashboardPage> {
   final SupabaseClient _supabase = Supabase.instance.client;
 
   int _currentIndex = 0;
+  bool _subscriptionRestricted = false;
+  final JumaaSubscriptionAccessService _subscriptionAccess =
+      const JumaaSubscriptionAccessService();
 
   List<Apartment> _supabaseUnits = [];
 
@@ -77,6 +81,7 @@ class _LandlordDashboardPageState extends State<LandlordDashboardPage> {
 
     _loadLandlordUnits();
     _loadPropertySuspensionStatus();
+    _refreshSubscriptionAccess();
   }
 
   Future<void> _loadLandlordUnits() async {
@@ -245,52 +250,125 @@ class _LandlordDashboardPageState extends State<LandlordDashboardPage> {
     }
   }
 
-  Future<void> _openPage(int index) async {
-    debugPrint('LANDLORD NAV DEBUG: _openPage called with index=$index');
-
-    // Dashboard is always available.
-    if (index == 0) {
-      if (!mounted) return;
-
+  Future<void> _refreshSubscriptionAccess() async {
+    final restricted = await _subscriptionAccess.isRestricted(client: _supabase);
+    if (!mounted) return;
+    if (restricted != _subscriptionRestricted) {
       setState(() {
+        _subscriptionRestricted = restricted;
         _currentIndex = 0;
       });
+    }
+  }
 
-      debugPrint('LANDLORD NAV DEBUG: currentIndex changed to $_currentIndex');
+  Widget _landlordSettingsPage() => LandlordSettingsPage(
+    landlord: widget.landlord,
+    isDarkMode: widget.isDarkMode,
+    onDarkModeChanged: widget.onDarkModeChanged,
+    onLogout: widget.onLogout,
+  );
 
+  List<Widget> get _pages {
+    if (_subscriptionRestricted) {
+      return [
+        LandlordMessagesPage(landlord: widget.landlord),
+        _landlordSettingsPage(),
+      ];
+    }
+    return [
+      _buildDashboard(),
+      LandlordBookingPage(landlord: widget.landlord),
+      LandlordApartmentPage(landlord: widget.landlord),
+      LandlordTenantsPage(landlord: widget.landlord),
+      LandlordMessagesPage(landlord: widget.landlord),
+      LandlordPaymentsPage(landlord: widget.landlord),
+      LandlordNotificationsPage(landlord: widget.landlord),
+      _landlordSettingsPage(),
+    ];
+  }
+
+  List<NavigationDestination> get _destinations {
+    if (_subscriptionRestricted) {
+      return const [
+        NavigationDestination(
+          icon: Icon(Icons.chat_bubble_outline, size: 20),
+          selectedIcon: Icon(Icons.chat_bubble, size: 20),
+          label: 'Messages',
+        ),
+        NavigationDestination(
+          icon: Icon(Icons.settings_outlined, size: 20),
+          selectedIcon: Icon(Icons.settings, size: 20),
+          label: 'Settings',
+        ),
+      ];
+    }
+    return const [
+      NavigationDestination(icon: Icon(Icons.dashboard_outlined, size: 20), selectedIcon: Icon(Icons.dashboard, size: 20), label: 'Dashboard'),
+      NavigationDestination(icon: Icon(Icons.calendar_month_outlined, size: 20), selectedIcon: Icon(Icons.calendar_month, size: 20), label: 'Booking'),
+      NavigationDestination(icon: Icon(Icons.apartment_outlined, size: 20), selectedIcon: Icon(Icons.apartment, size: 20), label: 'Apartment'),
+      NavigationDestination(icon: Icon(Icons.people_outline, size: 20), selectedIcon: Icon(Icons.people, size: 20), label: 'Tenants'),
+      NavigationDestination(icon: Icon(Icons.chat_bubble_outline, size: 20), selectedIcon: Icon(Icons.chat_bubble, size: 20), label: 'Messages'),
+      NavigationDestination(icon: Icon(Icons.payments_outlined, size: 20), selectedIcon: Icon(Icons.payments, size: 20), label: 'Payments'),
+      NavigationDestination(icon: Icon(Icons.notifications_outlined, size: 20), selectedIcon: Icon(Icons.notifications, size: 20), label: 'Alerts'),
+      NavigationDestination(icon: Icon(Icons.settings_outlined, size: 20), selectedIcon: Icon(Icons.settings, size: 20), label: 'Settings'),
+    ];
+  }
+
+  Future<void> _openPage(int index) async {
+    debugPrint('LANDLORD NAV DEBUG: _openPage called with index=$index');
+    if (!mounted) return;
+    final wasRestricted = _subscriptionRestricted;
+    final restricted = await _subscriptionAccess.isRestricted(client: _supabase);
+    if (!mounted) return;
+
+    if (restricted) {
+      final nextIndex = wasRestricted
+          ? index.clamp(0, 1).toInt()
+          : index == 4
+              ? 0
+              : index == 7
+                  ? 1
+                  : 0;
+      setState(() {
+        _subscriptionRestricted = true;
+        _currentIndex = nextIndex;
+      });
+      if (!wasRestricted && index != 4 && index != 7) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('The property owner subscription is overdue. Messages and Settings remain available.'),
+          ),
+        );
+      }
       return;
     }
 
-    // Always check the latest property state before allowing
-    // access to landlord functionality.
+    if (wasRestricted) {
+      setState(() {
+        _subscriptionRestricted = false;
+        _currentIndex = index == 1 ? 7 : 4;
+      });
+      return;
+    }
+
+    if (index == 0) {
+      setState(() => _currentIndex = 0);
+      return;
+    }
+
     await _loadPropertySuspensionStatus();
-
     if (!mounted) return;
-
     if (_propertySuspended) {
-      debugPrint(
-        'LANDLORD NAV LOCK: property is suspended; '
-        'blocked index=$index',
-      );
-
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text(
-            'This apartment is currently suspended. '
-            'Only your dashboard is accessible.',
-          ),
+          content: Text('This apartment is currently suspended. Only your dashboard is accessible.'),
           behavior: SnackBarBehavior.floating,
         ),
       );
-
       return;
     }
 
-    setState(() {
-      _currentIndex = index;
-    });
-
-    debugPrint('LANDLORD NAV DEBUG: currentIndex changed to $_currentIndex');
+    setState(() => _currentIndex = index);
   }
 
   @override
@@ -300,21 +378,7 @@ class _LandlordDashboardPageState extends State<LandlordDashboardPage> {
       'booking page included=${true}',
     );
 
-    final pages = [
-      _buildDashboard(),
-      LandlordBookingPage(landlord: widget.landlord),
-      LandlordApartmentPage(landlord: widget.landlord),
-      LandlordTenantsPage(landlord: widget.landlord),
-      LandlordMessagesPage(landlord: widget.landlord),
-      LandlordPaymentsPage(landlord: widget.landlord),
-      LandlordNotificationsPage(landlord: widget.landlord),
-      LandlordSettingsPage(
-        landlord: widget.landlord,
-        isDarkMode: widget.isDarkMode,
-        onDarkModeChanged: widget.onDarkModeChanged,
-        onLogout: widget.onLogout,
-      ),
-    ];
+    final pages = _pages;
 
     return PopScope<Object?>(
       canPop: false,
@@ -344,48 +408,7 @@ class _LandlordDashboardPageState extends State<LandlordDashboardPage> {
         indicatorShape: RoundedRectangleBorder(
           borderRadius: BorderRadius.all(Radius.circular(8)),
         ),
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.dashboard_outlined, size: 20),
-            selectedIcon: Icon(Icons.dashboard, size: 20),
-            label: 'Dashboard',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.calendar_month_outlined, size: 20),
-            selectedIcon: Icon(Icons.calendar_month, size: 20),
-            label: 'Booking',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.apartment_outlined, size: 20),
-            selectedIcon: Icon(Icons.apartment, size: 20),
-            label: 'Apartment',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.people_outline, size: 20),
-            selectedIcon: Icon(Icons.people, size: 20),
-            label: 'Tenants',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.chat_bubble_outline, size: 20),
-            selectedIcon: Icon(Icons.chat_bubble, size: 20),
-            label: 'Messages',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.payments_outlined, size: 20),
-            selectedIcon: Icon(Icons.payments, size: 20),
-            label: 'Payments',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.notifications_outlined, size: 20),
-            selectedIcon: Icon(Icons.notifications, size: 20),
-            label: 'Alerts',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.settings_outlined, size: 20),
-            selectedIcon: Icon(Icons.settings, size: 20),
-            label: 'Settings',
-          ),
-        ],
+        destinations: _destinations,
       ),
       ),
     );
