@@ -72,6 +72,116 @@ Deno.serve(async (req: Request) => {
       throw new Error("Subscription payment currency must be KES.");
     }
 
+    // Owner-account subscriptions are settled independently from legacy
+    // property-scoped payments. This keeps old payment history intact.
+    const ownerPaymentResponse = await supabaseFetch(
+      `owner_subscription_payments?reference=eq.${encodeURIComponent(reference)}&select=id,amount,status,owner_id,owner_subscription_id`,
+    );
+    if (!ownerPaymentResponse.ok) throw new Error("Could not load the owner subscription payment.");
+    const ownerPayments = await ownerPaymentResponse.json();
+
+    if (Array.isArray(ownerPayments) && ownerPayments.length > 0) {
+      if (ownerPayments.length !== 1) throw new Error("Duplicate owner subscription payment reference.");
+      const ownerPayment = ownerPayments[0];
+      const expectedOwnerAmount = Math.round(Number(ownerPayment.amount) * 100);
+      if (expectedOwnerAmount !== Number(verified.amount)) {
+        throw new Error("Verified Paystack amount does not match the owner subscription payment.");
+      }
+
+      const ownerSettlementResponse = await supabaseFetch("rpc/settle_jumaa_owner_subscription_payment", {
+        method: "POST",
+        body: JSON.stringify({ p_payment_id: ownerPayment.id }),
+      });
+      if (!ownerSettlementResponse.ok) {
+        throw new Error(`Atomic owner subscription settlement failed: ${await ownerSettlementResponse.text()}`);
+      }
+      const ownerSettlement = await ownerSettlementResponse.json();
+      if (ownerSettlement?.already_processed) {
+        return jsonResponse({ success: true, received: true, processed: false, reason: "already_processed", reference });
+      }
+
+      const ownerOutstanding = Number(ownerSettlement.outstanding_balance ?? 0);
+      const ownerCredit = Number(ownerSettlement.credit_balance ?? 0);
+      const nextExpectedPayment = Number(ownerSettlement.next_expected_payment ?? 0);
+      const ownerNotificationTitle = ownerOutstanding > 0
+        ? "JUMAA subscription payment received"
+        : "JUMAA subscription payment confirmed";
+      const ownerNotificationMessage =
+        `We received KES ${Number(ownerPayment.amount).toLocaleString("en-KE")}. ` +
+        `Applied to your outstanding subscription: KES ${Number(ownerSettlement.amount_applied ?? 0).toLocaleString("en-KE")}. ` +
+        `Advance credit remaining: KES ${ownerCredit.toLocaleString("en-KE")}. ` +
+        (ownerOutstanding > 0
+          ? `Remaining amount due: KES ${ownerOutstanding.toLocaleString("en-KE")}.`
+          : nextExpectedPayment > 0
+              ? `Your next expected monthly payment is KES ${nextExpectedPayment.toLocaleString("en-KE")}.`
+              : `Your advance credit covers the next renewal. Current credit: KES ${ownerCredit.toLocaleString("en-KE")}.`);
+
+      const ownerNotificationResponse = await supabaseFetch("owner_notifications", {
+        method: "POST",
+        headers: { Prefer: "return=representation" },
+        body: JSON.stringify({
+          owner_id: ownerPayment.owner_id,
+          title: ownerNotificationTitle,
+          message: ownerNotificationMessage,
+          notification_type: "subscription_payment",
+          is_read: false,
+        }),
+      });
+
+      let ownerNotificationId: string | null = null;
+      if (ownerNotificationResponse.ok) {
+        const rows = await ownerNotificationResponse.json();
+        ownerNotificationId = rows?.[0]?.id ?? null;
+      } else {
+        console.error("Owner subscription payment notification could not be stored:", await ownerNotificationResponse.text());
+      }
+
+      // Payment settlement is final even if push/email delivery is temporarily unavailable.
+      if (ownerNotificationId) {
+        try {
+          const secretResponse = await fetch(
+            `${SUPABASE_URL}/rest/v1/rpc/get_jumaa_notification_webhook_secret`,
+            {
+              method: "POST",
+              headers: {
+                apikey: SUPABASE_SERVICE_ROLE_KEY,
+                Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
+                "Content-Type": "application/json",
+              },
+              body: "{}",
+            },
+          );
+          if (!secretResponse.ok) throw new Error("Could not load notification dispatch credential.");
+          const dispatchSecret = await secretResponse.json();
+          if (typeof dispatchSecret !== "string" || dispatchSecret.length < 32) {
+            throw new Error("Notification dispatch credential is not configured.");
+          }
+          const dispatchResponse = await fetch(`${SUPABASE_URL}/functions/v1/send-jumaa-notification`, {
+            method: "POST",
+            headers: {
+              apikey: SUPABASE_SERVICE_ROLE_KEY,
+              Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
+              "x-jumaa-notification-secret": dispatchSecret,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({ owner_notification_id: ownerNotificationId }),
+          });
+          if (!dispatchResponse.ok) console.error("Owner payment push/email dispatch failed:", await dispatchResponse.text());
+        } catch (dispatchError) {
+          console.error("Owner payment notification dispatch failed:", dispatchError);
+        }
+      }
+
+      return jsonResponse({
+        success: true,
+        received: true,
+        processed: true,
+        reference,
+        ...ownerSettlement,
+        notification_saved: ownerNotificationResponse.ok,
+      });
+    }
+
     const paymentResponse = await supabaseFetch(
       `subscription_payments?reference=eq.${encodeURIComponent(reference)}&select=id,amount,status,owner_id,property_id,subscription_id`,
     );

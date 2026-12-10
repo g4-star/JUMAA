@@ -4,6 +4,10 @@ import 'dart:convert';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'screens/owner/contact_jumaa_owner_page.dart';
+import 'screens/owner/owner_subscription_page.dart';
+import 'screens/jumaa_owner/jumaa_owner_subscription_requests_page.dart';
+import 'utils/subscription_access_policy.dart';
+import 'widgets/unit_rent_entry_dialog.dart';
 
 import 'package:firebase_core/firebase_core.dart';
 
@@ -286,6 +290,8 @@ class _ApartmentAppState extends State<ApartmentApp> {
       const AccountThemePreferences();
 
   StreamSubscription<AuthState>? _authSubscription;
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+  StreamSubscription<Map<String, dynamic>>? _notificationTapSubscription;
 
   @override
   void initState() {
@@ -310,6 +316,55 @@ class _ApartmentAppState extends State<ApartmentApp> {
     });
 
     _loadThemeMode(_themeUserId);
+
+    _notificationTapSubscription =
+        NotificationService.instance.notificationTapStream.listen(
+      _handleNotificationTap,
+    );
+    final pendingTap =
+        NotificationService.instance.takePendingNotificationTap();
+    if (pendingTap != null) {
+      unawaited(_handleNotificationTap(pendingTap));
+    }
+  }
+
+  Future<void> _handleNotificationTap(Map<String, dynamic> data) async {
+    final screen = data['screen']?.toString();
+    if (screen != 'owner-subscription' &&
+        screen != 'subscription-assistance-requests') {
+      return;
+    }
+
+    final user = Supabase.instance.client.auth.currentUser;
+    if (user == null) return;
+    try {
+      final profile = await Supabase.instance.client
+          .from('profiles')
+          .select('role')
+          .eq('id', user.id)
+          .maybeSingle();
+      final role = profile?['role']?.toString().toLowerCase();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final navigator = _navigatorKey.currentState;
+        if (navigator == null) return;
+        if (screen == 'owner-subscription' && role == 'owner') {
+          navigator.push(
+            MaterialPageRoute(
+              builder: (_) => const OwnerSubscriptionPage(),
+            ),
+          );
+        } else if (screen == 'subscription-assistance-requests' &&
+            role == 'jumaa_owner') {
+          navigator.push(
+            MaterialPageRoute(
+              builder: (_) => const JumaaOwnerSubscriptionRequestsPage(),
+            ),
+          );
+        }
+      });
+    } catch (error) {
+      debugPrint('NOTIFICATION ROUTE: $error');
+    }
   }
 
   Future<void> _loadThemeMode(String? userId) async {
@@ -362,16 +417,21 @@ class _ApartmentAppState extends State<ApartmentApp> {
   @override
   void dispose() {
     _authSubscription?.cancel();
+    _notificationTapSubscription?.cancel();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      navigatorKey: _navigatorKey,
       debugShowCheckedModeBanner: false,
       title: 'JUMAA',
       routes: {
         '/welcome': (_) => const JUMAAWelcomePage(),
+        '/owner-subscription': (_) => const OwnerSubscriptionPage(),
+        '/subscription-assistance-requests': (_) =>
+            const JumaaOwnerSubscriptionRequestsPage(),
       },
       themeMode: _themeMode,
       theme: ThemeData(
@@ -912,6 +972,7 @@ class _DashboardPageState extends State<DashboardPage> {
   bool _loadingDashboardData = false;
   bool _checkingAccountStatus = true;
   bool _isSuspended = false;
+  bool _isSubscriptionRestricted = false;
   String _suspensionReason = '';
   final GlobalKey<_TenantsPageState> _tenantsPageKey =
       GlobalKey<_TenantsPageState>();
@@ -924,7 +985,26 @@ class _DashboardPageState extends State<DashboardPage> {
   void initState() {
     super.initState();
     _checkAccountStatus();
+    _checkSubscriptionAccess();
     _reloadDashboardData();
+  }
+
+  Future<void> _checkSubscriptionAccess() async {
+    try {
+      final access = await OpenNestStore.supabase.rpc(
+        'get_jumaa_account_access_state',
+      );
+      final restricted = access is Map && access['is_restricted'] == true;
+      if (!mounted) return;
+      setState(() {
+        _isSubscriptionRestricted = restricted;
+        if (restricted && !const [4, 6, 7].contains(currentIndex)) {
+          currentIndex = 6;
+        }
+      });
+    } catch (error) {
+      debugPrint('OWNER SUBSCRIPTION ACCESS CHECK ERROR: $error');
+    }
   }
 
   Future<void> _checkAccountStatus() async {
@@ -1028,7 +1108,7 @@ class _DashboardPageState extends State<DashboardPage> {
     TenantsPage(key: _tenantsPageKey),
     const ChatListScreen(),
     const OwnerPaymentsPage(),
-    const _SubscriptionsPlaceholderPage(),
+    const OwnerSubscriptionPage(),
     SettingsPage(
       isDarkMode: widget.isDarkMode,
       onDarkModeChanged: widget.onDarkModeChanged,
@@ -1036,14 +1116,37 @@ class _DashboardPageState extends State<DashboardPage> {
     ),
   ];
 
-  void _selectPage(int index) {
+  Future<void> _selectPage(int index) async {
     if (!mounted) return;
 
+    try {
+      final access = await OpenNestStore.supabase.rpc(
+        'get_jumaa_account_access_state',
+      );
+      final restricted = access is Map && access['is_restricted'] == true;
+      if (mounted && _isSubscriptionRestricted != restricted) {
+        setState(() {
+          _isSubscriptionRestricted = restricted;
+          if (restricted && !const [4, 6, 7].contains(currentIndex)) {
+            currentIndex = 6;
+          }
+        });
+      }
+      if (restricted && !const [4, 6, 7].contains(index)) {
+        index = 6;
+      }
+    } catch (error) {
+      debugPrint('OWNER SUBSCRIPTION ACCESS REFRESH ERROR: $error');
+      if (_isSubscriptionRestricted && !const [4, 6, 7].contains(index)) {
+        index = 6;
+      }
+    }
+
+    if (!mounted) return;
     setState(() {
       currentIndex = index;
     });
 
-    // Refresh occupants when the owner returns to the Tenants tab.
     if (index == 3) {
       final tenantsState = _tenantsPageKey.currentState;
       if (tenantsState != null) {
@@ -1096,7 +1199,17 @@ class _DashboardPageState extends State<DashboardPage> {
       canPop: false,
       onPopInvokedWithResult: (didPop, result) {
         if (didPop) return;
-        if (currentIndex != 0) {
+        if (_isSubscriptionRestricted) {
+          if (currentIndex != 6) {
+            _selectPage(6);
+          } else {
+            ScaffoldMessenger.of(context)
+              ..hideCurrentSnackBar()
+              ..showSnackBar(
+                const SnackBar(content: Text('Your subscription page is available while your account is restricted.')),
+              );
+          }
+        } else if (currentIndex != 0) {
           _selectPage(0);
         } else {
           ScaffoldMessenger.of(context)
@@ -1119,9 +1232,40 @@ class _DashboardPageState extends State<DashboardPage> {
         child: NavigationBar(
           height: 64,
           labelBehavior: NavigationDestinationLabelBehavior.onlyShowSelected,
-          selectedIndex: currentIndex,
-          onDestinationSelected: _selectPage,
-          destinations: const [
+          selectedIndex: _isSubscriptionRestricted
+              ? SubscriptionAccessPolicy.visiblePageIndices(
+                  'owner',
+                  restricted: true,
+                ).indexOf(currentIndex)
+              : currentIndex,
+          onDestinationSelected: (visibleIndex) {
+            final visible = _isSubscriptionRestricted
+                ? SubscriptionAccessPolicy.visiblePageIndices(
+                    'owner',
+                    restricted: true,
+                  )
+                : List<int>.generate(pages.length, (index) => index);
+            _selectPage(visible[visibleIndex]);
+          },
+          destinations: _isSubscriptionRestricted
+              ? const [
+                  NavigationDestination(
+                    icon: Icon(Icons.chat_bubble_outline, size: 20),
+                    selectedIcon: Icon(Icons.chat_bubble, size: 20),
+                    label: 'Messages',
+                  ),
+                  NavigationDestination(
+                    icon: Icon(Icons.workspace_premium_outlined, size: 20),
+                    selectedIcon: Icon(Icons.workspace_premium, size: 20),
+                    label: 'Subscriptions',
+                  ),
+                  NavigationDestination(
+                    icon: Icon(Icons.settings_outlined, size: 20),
+                    selectedIcon: Icon(Icons.settings, size: 20),
+                    label: 'Settings',
+                  ),
+                ]
+              : const [
             NavigationDestination(
               icon: Icon(Icons.dashboard_outlined, size: 20),
               selectedIcon: Icon(Icons.dashboard, size: 20),
@@ -4139,12 +4283,19 @@ class _OwnerUnitsManagementPageState extends State<OwnerUnitsManagementPage> {
                     final number = numberController.text.trim();
                     final type = typeController.text.trim();
                     final rent = rentController.text.trim();
+                    final monthlyRent = double.tryParse(
+                      rent.replaceAll(',', ''),
+                    );
 
-                    if (number.isEmpty || type.isEmpty || rent.isEmpty) {
+                    if (number.isEmpty ||
+                        type.isEmpty ||
+                        monthlyRent == null ||
+                        !monthlyRent.isFinite ||
+                        monthlyRent <= 0) {
                       ScaffoldMessenger.of(context).showSnackBar(
                         const SnackBar(
                           content: Text(
-                            'Please fill in unit number, type and rent.',
+                            'Enter a unit number, type and monthly rent greater than zero.',
                           ),
                         ),
                       );
@@ -4159,11 +4310,13 @@ class _OwnerUnitsManagementPageState extends State<OwnerUnitsManagementPage> {
                         'property_id': widget.property.id,
                         'unit_number': number,
                         'unit_type': type,
-                        'monthly_rent': double.tryParse(rent) ?? 0,
+                        'monthly_rent': monthlyRent,
+                        'rent': monthlyRent,
                         'status': selectedStatus.toLowerCase(),
                         'description': '',
                       });
 
+                      await OpenNestStore.loadOwnerPropertiesFromSupabase();
                       if (!mounted) return;
 
                       navigator.pop(true);
@@ -4237,7 +4390,7 @@ class _OwnerUnitsManagementPageState extends State<OwnerUnitsManagementPage> {
           .eq('property_id', unit.propertyId)
           .eq('unit_number', unit.number);
 
-      await OpenNestStore.loadUnitsFromSupabase();
+      await OpenNestStore.loadOwnerPropertiesFromSupabase();
 
       if (!mounted) return;
 
@@ -4496,19 +4649,17 @@ class _OwnerEditUnitPageState extends State<OwnerEditUnitPage> {
   late final TextEditingController numberController;
   late final TextEditingController typeController;
   late final TextEditingController rentController;
-  late final TextEditingController tenantController;
-
   late String selectedStatus;
+  bool _saving = false;
 
   @override
   void initState() {
     super.initState();
-
     numberController = TextEditingController(text: widget.unit.number);
     typeController = TextEditingController(text: widget.unit.type);
-    rentController = TextEditingController(text: widget.unit.rent);
-    tenantController = TextEditingController(text: widget.unit.tenant);
-
+    rentController = TextEditingController(
+      text: widget.unit.rent.replaceAll('KSh ', '').replaceAll(',', ''),
+    );
     selectedStatus = widget.unit.status;
   }
 
@@ -4517,25 +4668,69 @@ class _OwnerEditUnitPageState extends State<OwnerEditUnitPage> {
     numberController.dispose();
     typeController.dispose();
     rentController.dispose();
-    tenantController.dispose();
     super.dispose();
   }
 
-  void saveUnit() {
-    widget.unit.number = numberController.text.trim();
-    widget.unit.type = typeController.text.trim();
-    widget.unit.rent = rentController.text.trim();
-    widget.unit.tenant = tenantController.text.trim();
-    widget.unit.status = selectedStatus;
-
-    Navigator.pop(context);
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Unit updated successfully.'),
-        behavior: SnackBarBehavior.floating,
-      ),
+  Future<void> saveUnit() async {
+    final number = numberController.text.trim();
+    final type = typeController.text.trim();
+    final monthlyRent = double.tryParse(
+      rentController.text.trim().replaceAll(',', ''),
     );
+
+    if (number.isEmpty || type.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Enter the unit number and type.')),
+      );
+      return;
+    }
+    if (monthlyRent == null ||
+        !monthlyRent.isFinite ||
+        monthlyRent <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Enter a monthly rent greater than zero.')),
+      );
+      return;
+    }
+
+    setState(() => _saving = true);
+    try {
+      final values = {
+        'unit_number': number,
+        'unit_type': type,
+        'monthly_rent': monthlyRent,
+        'rent': monthlyRent,
+        'status': selectedStatus.toLowerCase(),
+      };
+
+      if (widget.unit.id.isNotEmpty) {
+        await OpenNestStore.supabase
+            .from('units')
+            .update(values)
+            .eq('id', widget.unit.id);
+      } else {
+        await OpenNestStore.supabase
+            .from('units')
+            .update(values)
+            .eq('property_id', widget.unit.propertyId)
+            .eq('unit_number', widget.unit.number);
+      }
+
+      widget.unit.number = number;
+      widget.unit.type = type;
+      widget.unit.rent = monthlyRent.toString();
+      widget.unit.status = selectedStatus;
+
+      await OpenNestStore.loadOwnerPropertiesFromSupabase();
+      if (!mounted) return;
+      Navigator.pop(context, true);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _saving = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not update unit: $error')),
+      );
+    }
   }
 
   @override
@@ -4558,9 +4753,7 @@ class _OwnerEditUnitPageState extends State<OwnerEditUnitPage> {
               border: OutlineInputBorder(),
             ),
           ),
-
           const SizedBox(height: 14),
-
           TextField(
             controller: typeController,
             decoration: const InputDecoration(
@@ -4569,31 +4762,18 @@ class _OwnerEditUnitPageState extends State<OwnerEditUnitPage> {
               border: OutlineInputBorder(),
             ),
           ),
-
           const SizedBox(height: 14),
-
           TextField(
             controller: rentController,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
             decoration: const InputDecoration(
-              labelText: 'Rent',
+              labelText: 'Monthly rent',
               prefixIcon: Icon(Icons.payments_outlined),
+              helperText: 'Changes update the upcoming subscription calculation.',
               border: OutlineInputBorder(),
             ),
           ),
-
           const SizedBox(height: 14),
-
-          TextField(
-            controller: tenantController,
-            decoration: const InputDecoration(
-              labelText: 'Tenant',
-              prefixIcon: Icon(Icons.person_outline),
-              border: OutlineInputBorder(),
-            ),
-          ),
-
-          const SizedBox(height: 18),
-
           DropdownButtonFormField<String>(
             initialValue: selectedStatus,
             decoration: const InputDecoration(
@@ -4604,32 +4784,28 @@ class _OwnerEditUnitPageState extends State<OwnerEditUnitPage> {
             items: const [
               DropdownMenuItem(value: 'Vacant', child: Text('Vacant')),
               DropdownMenuItem(value: 'Occupied', child: Text('Occupied')),
-              DropdownMenuItem(
-                value: 'Maintenance',
-                child: Text('Maintenance'),
-              ),
+              DropdownMenuItem(value: 'Maintenance', child: Text('Maintenance')),
               DropdownMenuItem(value: 'Reserved', child: Text('Reserved')),
             ],
-            onChanged: (value) {
-              if (value != null) {
-                setState(() {
-                  selectedStatus = value;
-                });
-              }
-            },
+            onChanged: _saving
+                ? null
+                : (value) {
+                    if (value != null) setState(() => selectedStatus = value);
+                  },
           ),
-
           const SizedBox(height: 25),
-
           SizedBox(
             width: double.infinity,
             child: FilledButton.icon(
-              onPressed: saveUnit,
-              icon: const Icon(Icons.save_outlined),
-              label: const Padding(
-                padding: EdgeInsets.symmetric(vertical: 14),
-                child: Text('SAVE UNIT'),
-              ),
+              onPressed: _saving ? null : saveUnit,
+              icon: _saving
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.save_outlined),
+              label: Text(_saving ? 'Saving…' : 'SAVE UNIT'),
             ),
           ),
         ],
@@ -4638,7 +4814,6 @@ class _OwnerEditUnitPageState extends State<OwnerEditUnitPage> {
   }
 }
 
-// ============================================================
 // APARTMENTS SCREEN
 // ============================================================
 
@@ -8458,7 +8633,11 @@ class OpenNestStore {
           id: unitId,
           number: row['unit_number']?.toString() ?? '',
           type: row['unit_type']?.toString() ?? '',
-          rent: row['monthly_rent']?.toString() ?? '0',
+          rent: ((row['monthly_rent'] as num?)?.toDouble() ?? 0) > 0
+
+              ? row['monthly_rent'].toString()
+
+              : (row['rent']?.toString() ?? '0'),
           tenant: '',
           status: _normalizeUnitStatus(row['status']?.toString() ?? 'vacant'),
           propertyId: propertyId,
@@ -8598,6 +8777,8 @@ class OpenNestStore {
             unit_number,
             unit_type,
             monthly_rent,
+
+            rent,
             status
           ''')
           .inFilter('property_id', propertyIds.toList());
@@ -9361,6 +9542,31 @@ class TenantDashboardPage extends StatefulWidget {
 
 class _TenantDashboardPageState extends State<TenantDashboardPage> {
   int currentIndex = 0;
+  bool _isSubscriptionRestricted = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _checkSubscriptionAccess();
+  }
+
+  Future<void> _checkSubscriptionAccess() async {
+    try {
+      final access = await OpenNestStore.supabase.rpc(
+        'get_jumaa_account_access_state',
+      );
+      final restricted = access is Map && access['is_restricted'] == true;
+      if (!mounted) return;
+      setState(() {
+        _isSubscriptionRestricted = restricted;
+        if (restricted && !const [1, 5].contains(currentIndex)) {
+          currentIndex = 1;
+        }
+      });
+    } catch (error) {
+      debugPrint('TENANT SUBSCRIPTION ACCESS CHECK ERROR: $error');
+    }
+  }
 
   Map<String, dynamic> get tenant {
     return widget.tenantProfile;
@@ -9426,11 +9632,46 @@ class _TenantDashboardPageState extends State<TenantDashboardPage> {
   Future<void> _selectPage(int index) async {
     if (!mounted) return;
 
-    // Dashboard is always available.
+    try {
+      final access = await OpenNestStore.supabase.rpc(
+        'get_jumaa_account_access_state',
+      );
+      final restricted = access is Map && access['is_restricted'] == true;
+      if (mounted && restricted != _isSubscriptionRestricted) {
+        setState(() {
+          _isSubscriptionRestricted = restricted;
+          if (restricted && !const [1, 5].contains(currentIndex)) {
+            currentIndex = 1;
+          }
+        });
+      }
+      if (restricted) {
+        if (!const [1, 5].contains(index)) {
+          if (mounted) {
+            setState(() => currentIndex = 1);
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Your property owner subscription is suspended. Messages and Settings remain available.'),
+              ),
+            );
+          }
+          return;
+        }
+        if (!mounted) return;
+        setState(() => currentIndex = index);
+        return;
+      }
+    } catch (error) {
+      debugPrint('TENANT SUBSCRIPTION ACCESS REFRESH ERROR: $error');
+      if (_isSubscriptionRestricted && !const [1, 5].contains(index)) {
+        if (mounted) setState(() => currentIndex = 1);
+        return;
+      }
+    }
+
+    // Dashboard is always available when the subscription is active.
     if (index == 0) {
-      setState(() {
-        currentIndex = 0;
-      });
+      setState(() => currentIndex = 0);
       return;
     }
 
@@ -10066,7 +10307,17 @@ class _TenantDashboardPageState extends State<TenantDashboardPage> {
       canPop: false,
       onPopInvokedWithResult: (didPop, result) {
         if (didPop) return;
-        if (currentIndex != 0) {
+        if (_isSubscriptionRestricted) {
+          if (currentIndex != 1) {
+            setState(() => currentIndex = 1);
+          } else {
+            ScaffoldMessenger.of(context)
+              ..hideCurrentSnackBar()
+              ..showSnackBar(
+                const SnackBar(content: Text('Messages and Settings remain available while the owner subscription is suspended.')),
+              );
+          }
+        } else if (currentIndex != 0) {
           setState(() => currentIndex = 0);
         } else {
           ScaffoldMessenger.of(context)
@@ -10087,9 +10338,35 @@ class _TenantDashboardPageState extends State<TenantDashboardPage> {
           iconTheme: WidgetStatePropertyAll(IconThemeData(size: 21)),
         ),
         child: NavigationBar(
-          selectedIndex: currentIndex,
-          onDestinationSelected: _selectPage,
-          destinations: const [
+          selectedIndex: _isSubscriptionRestricted
+              ? SubscriptionAccessPolicy.visiblePageIndices(
+                  'tenant',
+                  restricted: true,
+                ).indexOf(currentIndex)
+              : currentIndex,
+          onDestinationSelected: (visibleIndex) {
+            final visible = _isSubscriptionRestricted
+                ? SubscriptionAccessPolicy.visiblePageIndices(
+                    'tenant',
+                    restricted: true,
+                  )
+                : List<int>.generate(pages.length, (index) => index);
+            _selectPage(visible[visibleIndex]);
+          },
+          destinations: _isSubscriptionRestricted
+              ? const [
+                  NavigationDestination(
+                    icon: Icon(Icons.chat_bubble_outline),
+                    selectedIcon: Icon(Icons.chat_bubble),
+                    label: 'Messages',
+                  ),
+                  NavigationDestination(
+                    icon: Icon(Icons.settings_outlined),
+                    selectedIcon: Icon(Icons.settings),
+                    label: 'Settings',
+                  ),
+                ]
+              : const [
             NavigationDestination(
               icon: Icon(Icons.dashboard_outlined),
               selectedIcon: Icon(Icons.dashboard),
@@ -14846,16 +15123,21 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
     final location = _selectedArea!;
     final units = int.parse(_unitsController.text.trim());
     final address = _addressController.text.trim();
+    final unitRents = await showUnitRentEntryDialog(
+      context,
+      unitCount: units,
+    );
+    if (unitRents == null || !mounted) return;
 
     setState(() {
       _isSaving = true;
     });
 
     try {
-      final inserted = await OpenNestStore.supabase
-          .from('properties')
-          .insert({
-            'owner_id': user.id,
+      final insertedResponse = await OpenNestStore.supabase.rpc(
+        'create_owner_property_with_units',
+        params: {
+          'p_property': {
             'name': propertyName,
             'county': _selectedCounty!,
             'subcounty': _selectedSubcounty!,
@@ -14869,31 +15151,20 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
             'mpesa_paybill_number': '',
             'mpesa_account_number': '',
             'payments_enabled': false,
-          })
-          .select()
-          .single();
+          },
+          'p_unit_rents': unitRents,
+        },
+      );
+      if (insertedResponse is! Map) {
+        throw Exception('JUMAA did not return the created property.');
+      }
+      final inserted = Map<String, dynamic>.from(insertedResponse);
+      final propertyId = inserted['id']?.toString() ?? '';
+      if (propertyId.isEmpty) {
+        throw Exception('The new property ID was not returned.');
+      }
 
       await OpenNestStore.loadOwnerPropertiesFromSupabase();
-
-      final propertyId = inserted['id']?.toString() ?? '';
-
-      if (propertyId.isNotEmpty) {
-        for (int i = 1; i <= units; i++) {
-          OpenNestStore.ownerApartments.add(
-            Apartment(
-              id: '${propertyId}_unit_$i',
-              propertyId: propertyId,
-              propertyName: propertyName,
-              number: i.toString(),
-              type: 'Apartment',
-              rent: '0',
-              status: 'Vacant',
-              location: location,
-              description: '',
-            ),
-          );
-        }
-      }
 
       if (!mounted) return;
 
@@ -15773,6 +16044,18 @@ class _RegisterApartmentPageState extends State<RegisterApartmentPage> {
     final propertyName = _propertyNameController.text.trim();
     final location = _selectedArea!;
     final address = _addressController.text.trim();
+    final numberOfUnits = int.tryParse(_unitsController.text.trim()) ?? 0;
+    if (numberOfUnits < 1 || numberOfUnits > 500) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Enter between 1 and 500 units.')),
+      );
+      return;
+    }
+    final unitRents = await showUnitRentEntryDialog(
+      context,
+      unitCount: numberOfUnits,
+    );
+    if (unitRents == null || !mounted) return;
 
     setState(() {
       _isCreating = true;
@@ -15841,10 +16124,10 @@ class _RegisterApartmentPageState extends State<RegisterApartmentPage> {
       // ----------------------------------------------------------
       debugPrint('PROPERTY INSERT: START');
 
-      final insertedProperty = await OpenNestStore.supabase
-          .from('properties')
-          .insert({
-            'owner_id': user.id,
+      final insertedPropertyResponse = await OpenNestStore.supabase.rpc(
+        'create_owner_property_with_units',
+        params: {
+          'p_property': {
             'name': propertyName,
             'county': _selectedCounty!,
             'subcounty': _selectedSubcounty!,
@@ -15858,37 +16141,23 @@ class _RegisterApartmentPageState extends State<RegisterApartmentPage> {
             'mpesa_paybill_number': '',
             'mpesa_account_number': '',
             'payments_enabled': false,
-          })
-          .select()
-          .single();
+          },
+          'p_unit_rents': unitRents,
+        },
+      );
+      if (insertedPropertyResponse is! Map) {
+        throw Exception('JUMAA did not return the created property.');
+      }
+      final insertedProperty =
+          Map<String, dynamic>.from(insertedPropertyResponse);
+      final propertyId = insertedProperty['id']?.toString() ?? '';
+      if (propertyId.isEmpty) {
+        throw Exception('The new property ID was not returned.');
+      }
 
       debugPrint('PROPERTY INSERT: SUCCESS');
       debugPrint('PROPERTY INSERT RESULT: $insertedProperty');
-
-      debugPrint('REGISTRATION STEP 3: Property created');
-
-      // ----------------------------------------------------------
-      // 4. Create the requested units in Supabase.
-      // ----------------------------------------------------------
-      final numberOfUnits = int.tryParse(_unitsController.text.trim()) ?? 0;
-
-      final propertyId = insertedProperty['id']?.toString() ?? '';
-
-      if (propertyId.isNotEmpty && numberOfUnits > 0) {
-        final unitRows = List.generate(
-          numberOfUnits,
-          (index) => {
-            'property_id': propertyId,
-            'unit_number': '${index + 1}',
-            'unit_type': 'Apartment',
-            'description': '',
-            'monthly_rent': 0,
-            'status': 'vacant',
-          },
-        );
-
-        await OpenNestStore.supabase.from('units').insert(unitRows);
-      }
+      debugPrint('REGISTRATION STEP 3: Property and units created');
 
       // ----------------------------------------------------------
       // 5. Keep the existing local owner system working.

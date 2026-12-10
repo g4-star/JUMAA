@@ -16,6 +16,9 @@ entrypoint = "./functions/reset-jumaa-owner-password/index.ts"
 # static_files = [ "./functions/reset-jumaa-owner-password/*.html" ]
 
 
+[functions.initialize-owner-subscription-payment]
+verify_jwt = true
+
 [functions.initialize-subscription-payment]
 verify_jwt = true
 
