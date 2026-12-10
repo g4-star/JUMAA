@@ -63,13 +63,21 @@ Deno.serve(async (req: Request) => {
     }
 
     const accountResponse = await adminFetch(
-      `owner_subscription_accounts?owner_id=eq.${encodeURIComponent(ownerId)}&select=owner_id,next_monthly_fee,credit_balance,status,next_payment_at`,
+      `owner_subscription_accounts?owner_id=eq.${encodeURIComponent(ownerId)}&select=owner_id,next_monthly_fee,credit_balance,status,next_payment_at,missing_rent_unit_count`,
     );
     if (!accountResponse.ok) throw new Error("Could not load the subscription account.");
     const accounts = await accountResponse.json();
     if (accounts.length !== 1) return json({ success: false, error: "Your owner subscription account is not ready. Contact JUMAA support." }, 409);
     const account = accounts[0];
     if (String(account.status) === "cancelled") return json({ success: false, error: "This subscription account is cancelled." }, 409);
+    if (Number(account.missing_rent_unit_count ?? 0) > 0) {
+      return json({ success: false, error: "Complete the monthly rent details for every unit before making a subscription payment." }, 409);
+    }
+    if (Number(account.next_monthly_fee ?? 0) <= 0) {
+      return json({ success: false, error: "There is no subscription fee due because your registered monthly rental value is currently zero." }, 409);
+    }
+    const payerEmail = profile.email ?? authUser.email;
+    if (!payerEmail) return json({ success: false, error: "Add a valid email address to your owner profile before paying." }, 409);
 
     const reference = `JUMAA-OWNER-${crypto.randomUUID()}`;
     const insertResponse = await adminFetch("owner_subscription_payments", {
@@ -95,7 +103,7 @@ Deno.serve(async (req: Request) => {
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        email: profile.email ?? authUser.email,
+        email: payerEmail,
         amount: Math.round(amount * 100),
         currency: "KES",
         reference,
