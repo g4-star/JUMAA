@@ -533,9 +533,9 @@ begin
 
   for v_index in 1..v_unit_count loop
     insert into public.units (
-      property_id, unit_number, unit_type, description, monthly_rent, status
+      property_id, unit_number, unit_type, description, monthly_rent, rent, status
     ) values (
-      v_property.id, v_index::text, 'Apartment', '', p_unit_rents[v_index], 'vacant'
+      v_property.id, v_index::text, 'Apartment', '', p_unit_rents[v_index], p_unit_rents[v_index], 'vacant'
     );
   end loop;
 
