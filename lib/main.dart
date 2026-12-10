@@ -4390,7 +4390,7 @@ class _OwnerUnitsManagementPageState extends State<OwnerUnitsManagementPage> {
           .eq('property_id', unit.propertyId)
           .eq('unit_number', unit.number);
 
-      await OpenNestStore.loadUnitsFromSupabase();
+      await OpenNestStore.loadOwnerPropertiesFromSupabase();
 
       if (!mounted) return;
 
