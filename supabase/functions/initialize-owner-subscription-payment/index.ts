@@ -78,9 +78,15 @@ Deno.serve(async (req: Request) => {
     const credit = Math.max(Number(subscription.credit_balance ?? 0), 0);
     const outstanding = Math.max(Number(subscription.outstanding_balance ?? 0), 0);
     const monthlyFee = Math.max(Number(subscription.current_monthly_fee ?? 0), 0);
+    const upcomingMonthlyFee = Math.max(
+      Number(subscription.upcoming_monthly_fee ?? monthlyFee),
+      0,
+    );
+    const isPastDue = ["past_due", "suspended"].includes(String(subscription.status));
+    const expectedFee = isPastDue ? monthlyFee : upcomingMonthlyFee;
     const defaultAmount = outstanding > 0
       ? outstanding
-      : Math.max(monthlyFee - credit, 0);
+      : Math.max(expectedFee - credit, 0);
 
     const body = await req.json().catch(() => ({}));
     const amount = Number(body?.amount ?? defaultAmount);
