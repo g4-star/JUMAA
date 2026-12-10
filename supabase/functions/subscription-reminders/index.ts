@@ -268,6 +268,14 @@ async function processOwnerSubscriptionReminders() {
       let inAppSentAt = event.in_app_sent_at;
       let pushSentAt = event.push_sent_at;
       let emailSentAt = event.email_sent_at;
+      const saveDeliveryState = async (values: Record<string, unknown>) => {
+        const response = await db(`owner_subscription_reminder_events?id=eq.${encodeURIComponent(event.id)}`, {
+          method: "PATCH",
+          headers: { Prefer: "return=minimal" },
+          body: JSON.stringify(values),
+        });
+        if (!response.ok) throw new Error("Could not save subscription reminder delivery state.");
+      };
 
       if (!inAppSentAt) {
         const notificationResponse = await db("owner_notifications?on_conflict=billing_event_id", {
@@ -285,6 +293,7 @@ async function processOwnerSubscriptionReminders() {
         });
         if (!notificationResponse.ok) throw new Error("Could not create the in-app subscription reminder.");
         inAppSentAt = new Date().toISOString();
+        await saveDeliveryState({ in_app_sent_at: inAppSentAt });
       }
 
       if (!pushSentAt) {
@@ -302,6 +311,7 @@ async function processOwnerSubscriptionReminders() {
           });
         }
         pushSentAt = new Date().toISOString();
+        await saveDeliveryState({ push_sent_at: pushSentAt });
       }
 
       if (!emailSentAt) {
@@ -325,6 +335,7 @@ async function processOwnerSubscriptionReminders() {
           if (!emailResponse.ok) throw new Error(`Brevo reminder email failed: ${emailResponse.status}`);
         }
         emailSentAt = new Date().toISOString();
+        await saveDeliveryState({ email_sent_at: emailSentAt });
       }
 
       const complete = Boolean(inAppSentAt && pushSentAt && emailSentAt);
