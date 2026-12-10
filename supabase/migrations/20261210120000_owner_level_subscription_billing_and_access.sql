@@ -1220,21 +1220,29 @@ grant execute on function public.claim_jumaa_owner_subscription_reminder(uuid) t
 -- Create the minute-level suspension worker when pg_cron is available.
 -- The access RPC also enforces the same rule at login/navigation, so a missing
 -- scheduler cannot grant an overdue account continued full access.
-do $$
+do $
 begin
-  if exists (select 1 from pg_extension where extname = 'pg_cron') then
-    if to_regclass('cron.job') is not null then
-      perform cron.unschedule(jobid) from cron.job where jobname = 'jumaa-owner-subscription-maintenance';
-      perform cron.schedule(
-        'jumaa-owner-subscription-maintenance',
-        '* * * * *',
-        'select public.run_jumaa_owner_subscription_maintenance();'
-      );
+  begin
+    if not exists (select 1 from pg_extension where extname = 'pg_cron') then
+      execute 'create extension if not exists pg_cron';
     end if;
+  exception when others then
+    raise notice 'pg_cron could not be enabled automatically: %', sqlerrm;
+  end;
+
+  if exists (select 1 from pg_extension where extname = 'pg_cron')
+     and to_regclass('cron.job') is not null then
+    perform cron.unschedule(jobid) from cron.job
+    where jobname = 'jumaa-owner-subscription-maintenance';
+    perform cron.schedule(
+      'jumaa-owner-subscription-maintenance',
+      '* * * * *',
+      'select public.run_jumaa_owner_subscription_maintenance();'
+    );
   else
-    raise notice 'pg_cron is not enabled; schedule run_jumaa_owner_subscription_maintenance() every minute before production launch.';
+    raise notice 'Schedule run_jumaa_owner_subscription_maintenance() every minute before production launch.';
   end if;
 end;
-$$;
+$;
 
 commit;
