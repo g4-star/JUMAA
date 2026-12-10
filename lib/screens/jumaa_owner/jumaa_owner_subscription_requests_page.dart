@@ -188,10 +188,13 @@ class _JumaaOwnerSubscriptionRequestsPageState
     if (reason == null || reason.trim().length < 5) return;
 
     try {
-      await _supabase.rpc(
+      final response = await _supabase.rpc(
         'reject_jumaa_owner_subscription_extension',
         params: {'p_request_id': request['id'], 'p_reason': reason.trim()},
       );
+      if (response is! Map || response['success'] != true) {
+        throw Exception('The subscription assistance request was not declined.');
+      }
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Request declined and owner notified.')),
