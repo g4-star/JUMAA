@@ -32,6 +32,7 @@ import 'models/tenant.dart';
 import 'screens/admin/admin_dashboard.dart';
 import 'screens/landlord/landlord_dashboard.dart';
 import 'screens/tenant/tenant_rent_collection_page.dart';
+import 'screens/chat/chat_screen.dart';
 import 'screens/jumaa_owner/jumaa_owner_dashboard.dart';
 import 'screens/jumaa_owner/owner_rent_collection_page.dart';
 import 'services/booking_service.dart';
@@ -734,6 +735,22 @@ class _OpenNestAuthGateState extends State<OpenNestAuthGate> {
       }
 
       // ----------------------------------------------------------
+      // VALIDATE PUBLIC MARKETPLACE SESSION
+      // ----------------------------------------------------------
+      if (role == 'user' || role == 'public' || role == 'customer') {
+        await _preparePermissionPage();
+
+        if (!mounted) return;
+
+        setState(() {
+          _loggedIn = true;
+          _loading = false;
+        });
+
+        return;
+      }
+
+      // ----------------------------------------------------------
       // INVALID SESSION
       // ----------------------------------------------------------
       await OpenNestStore.supabase.auth.signOut();
@@ -822,6 +839,13 @@ class _OpenNestAuthGateState extends State<OpenNestAuthGate> {
             });
           },
         );
+      }
+
+      // Restore authenticated marketplace users to property discovery.
+      if (_restoredRole == 'user' ||
+          _restoredRole == 'public' ||
+          _restoredRole == 'customer') {
+        return const PublicUserPage();
       }
 
       // Restore the JUMAA platform owner directly to the
@@ -4602,6 +4626,7 @@ class PublicPropertyDetailsPage extends StatefulWidget {
 
 class _PublicPropertyDetailsPageState extends State<PublicPropertyDetailsPage> {
   bool _bookingSubmitting = false;
+  bool _openingChat = false;
   final PageController _pageController = PageController();
 
   int _currentPhoto = 0;
@@ -4871,6 +4896,30 @@ class _PublicPropertyDetailsPageState extends State<PublicPropertyDetailsPage> {
                       ),
                     ],
                   ),
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: _openingChat ? null : _messageLandlord,
+                      icon: _openingChat
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.chat_bubble_outline_rounded),
+                      label: const Text(
+                        'MESSAGE LANDLORD',
+                        style: TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(vertical: 16),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -5113,6 +5162,74 @@ class _PublicPropertyDetailsPageState extends State<PublicPropertyDetailsPage> {
 
   void _openBookingForm() {
     _showBookingDialog();
+  }
+
+  Future<void> _messageLandlord() async {
+    final user = OpenNestStore.supabase.auth.currentUser;
+    if (user == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Sign in to message this property\'s landlord.'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      await Navigator.push(
+        context,
+        MaterialPageRoute(builder: (_) => const JUMAALoginPage()),
+      );
+      return;
+    }
+
+    if (_openingChat) return;
+    setState(() => _openingChat = true);
+
+    try {
+      // This server-side directory returns only contacts the signed-in
+      // account is permitted to message for this specific property.
+      final response = await OpenNestStore.supabase.rpc(
+        'get_messaging_contacts',
+        params: {'p_property_id': widget.property.id},
+      );
+      final contacts = List<Map<String, dynamic>>.from(response);
+      final landlord = contacts.cast<Map<String, dynamic>?>().firstWhere(
+        (contact) =>
+            contact?['role']?.toString().trim().toLowerCase() == 'landlord' &&
+            contact?['can_chat'] == true,
+        orElse: () => null,
+      );
+
+      final landlordId = landlord?['profile_id']?.toString() ?? '';
+      if (landlordId.isEmpty) {
+        throw Exception(
+          'This account is not permitted to message the landlord for this property.',
+        );
+      }
+
+      if (!mounted) return;
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => ChatScreen(
+            propertyId: widget.property.id,
+            landlordId: landlordId,
+            otherUserName:
+                landlord?['display_name']?.toString() ?? 'Landlord',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            e.toString().replaceFirst('Exception: ', ''),
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _openingChat = false);
+    }
   }
 
   Future<void> _showPropertyLocation() async {
@@ -17355,6 +17472,7 @@ class _PublicUserPageState extends State<PublicUserPage> {
 
   String _search = '';
   bool _loadingApartments = true;
+  bool _accountActionBusy = false;
   String? _loadError;
 
   String? _selectedCounty;
@@ -17387,6 +17505,41 @@ class _PublicUserPageState extends State<PublicUserPage> {
 
     // Refresh marketplace data in the background.
     _loadApartmentsInBackground();
+  }
+
+  Future<void> _handleAccountAction() async {
+    final user = OpenNestStore.supabase.auth.currentUser;
+    if (user == null) {
+      unawaited(
+        Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => const JUMAALoginPage()),
+        ),
+      );
+      return;
+    }
+
+    if (_accountActionBusy) return;
+    setState(() => _accountActionBusy = true);
+
+    try {
+      await OpenNestStore.supabase.auth.signOut();
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('jumaa_logged_in');
+      await prefs.remove('jumaa_logged_in_email');
+      await prefs.remove('jumaa_logged_in_role');
+
+      if (mounted) {
+        setState(() {});
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not sign out: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _accountActionBusy = false);
+    }
   }
 
   Future<void> _loadApartmentsInBackground() async {
@@ -18028,6 +18181,28 @@ class _PublicUserPageState extends State<PublicUserPage> {
           'Find an Apartment',
           style: TextStyle(fontWeight: FontWeight.bold),
         ),
+        actions: [
+          TextButton.icon(
+            onPressed: _accountActionBusy ? null : _handleAccountAction,
+            icon: _accountActionBusy
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : Icon(
+                    OpenNestStore.supabase.auth.currentUser == null
+                        ? Icons.login_rounded
+                        : Icons.logout_rounded,
+                  ),
+            label: Text(
+              OpenNestStore.supabase.auth.currentUser == null
+                  ? 'Sign in'
+                  : 'Sign out',
+            ),
+          ),
+          const SizedBox(width: 8),
+        ],
       ),
       body: LayoutBuilder(
         builder: (context, constraints) {
@@ -19054,6 +19229,29 @@ class _JUMAALoginPageState extends State<JUMAALoginPage> {
 
         await _navigateAfterLogin(jumaaOwnerDashboard);
 
+        return;
+      }
+
+      // ----------------------------------------------------------
+      // PUBLIC MARKETPLACE USER LOGIN
+      //
+      // Public users can sign in to keep their account session and
+      // contact a property's assigned landlord through the marketplace.
+      // The database messaging permissions explicitly support these
+      // roles, so route them to the existing public marketplace page.
+      // ----------------------------------------------------------
+      if (role == 'user' || role == 'public' || role == 'customer') {
+        debugPrint('JUMAA LOGIN: Public marketplace user detected.');
+
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setBool('jumaa_logged_in', true);
+        await prefs.setString(
+          'jumaa_logged_in_email',
+          user.email ?? identifier,
+        );
+        await prefs.setString('jumaa_logged_in_role', role);
+
+        await _navigateAfterLogin(const PublicUserPage());
         return;
       }
 
