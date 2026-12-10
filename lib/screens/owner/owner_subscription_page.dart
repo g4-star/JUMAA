@@ -2,6 +2,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'owner_rent_setup_page.dart';
+
 class OwnerSubscriptionPage extends StatefulWidget {
   const OwnerSubscriptionPage({super.key});
 
@@ -23,7 +25,11 @@ class _OwnerSubscriptionPageState extends State<OwnerSubscriptionPage> {
 
   double get _monthlyFee => _number(_account?['next_monthly_fee']);
   double get _credit => _number(_account?['credit_balance']);
-  double get _amountDue => (_monthlyFee - _credit).clamp(0, double.infinity);
+  int get _missingRentCount =>
+      int.tryParse(_account?['missing_rent_unit_count']?.toString() ?? '') ?? 0;
+  double get _amountDue => _missingRentCount > 0
+      ? 0
+      : (_monthlyFee - _credit).clamp(0, double.infinity);
 
   @override
   void initState() {
@@ -96,6 +102,10 @@ class _OwnerSubscriptionPageState extends State<OwnerSubscriptionPage> {
     if (_paying) return;
     final user = _supabase.auth.currentUser;
     if (user == null) return;
+    if (_missingRentCount > 0) {
+      _message('Complete monthly rent details for all units before paying a calculated subscription.', error: true);
+      return;
+    }
 
     final amount = int.tryParse(_amountController.text.trim());
     if (amount == null || amount < 1) {
@@ -194,6 +204,52 @@ class _OwnerSubscriptionPageState extends State<OwnerSubscriptionPage> {
                   child: ListView(
                     padding: const EdgeInsets.all(16),
                     children: [
+                      if (_missingRentCount > 0)
+                        Card(
+                          elevation: 0,
+                          color: Colors.orange.withValues(alpha: .08),
+                          child: Padding(
+                            padding: const EdgeInsets.all(16),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Row(
+                                  children: [
+                                    Icon(Icons.warning_amber_rounded, color: Colors.orange),
+                                    SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        'Complete your unit rent details',
+                                        style: TextStyle(fontWeight: FontWeight.w800),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 8),
+                                Text(
+                                  'JUMAA found $_missingRentCount unit(s) without a monthly rent amount. Your existing subscription price is protected, but a new combined subscription cannot be calculated until every unit has a rent.',
+                                  style: const TextStyle(height: 1.4),
+                                ),
+                                const SizedBox(height: 12),
+                                SizedBox(
+                                  width: double.infinity,
+                                  child: FilledButton.icon(
+                                    onPressed: () async {
+                                      final saved = await Navigator.of(context).push<bool>(
+                                        MaterialPageRoute(
+                                          builder: (_) => const OwnerRentSetupPage(),
+                                        ),
+                                      );
+                                      if (saved == true) await _load();
+                                    },
+                                    icon: const Icon(Icons.edit_note_rounded),
+                                    label: const Text('Review Unit Rents'),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
                       Card(
                         elevation: 0,
                         child: Padding(
@@ -236,7 +292,12 @@ class _OwnerSubscriptionPageState extends State<OwnerSubscriptionPage> {
                             children: [
                               const Text('MAKE A PAYMENT', style: TextStyle(fontWeight: FontWeight.w800)),
                               const SizedBox(height: 8),
-                              Text('Pay the amount due or enter a higher amount. Any extra verified payment stays as credit and is automatically used for future months.', style: TextStyle(color: Colors.grey.shade600, height: 1.4)),
+                              Text(
+                                _missingRentCount > 0
+                                    ? 'Complete the rent setup above before making a subscription payment.'
+                                    : 'Pay the amount due or enter a higher amount. Any extra verified payment stays as credit and is automatically used for future months.',
+                                style: TextStyle(color: Colors.grey.shade600, height: 1.4),
+                              ),
                               const SizedBox(height: 14),
                               TextField(
                                 controller: _amountController,
@@ -251,7 +312,7 @@ class _OwnerSubscriptionPageState extends State<OwnerSubscriptionPage> {
                               SizedBox(
                                 width: double.infinity,
                                 child: FilledButton.icon(
-                                  onPressed: _paying ? null : _pay,
+                                  onPressed: _paying || _missingRentCount > 0 ? null : _pay,
                                   icon: _paying
                                       ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
                                       : const Icon(Icons.lock_outline),
