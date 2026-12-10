@@ -538,6 +538,48 @@ begin
   end loop;
 end;
 $\1
+do $
+declare
+  r record;
+  v_credit_after numeric(12,2);
+begin
+  -- Carry forward only legacy credit that a JUMAA administrator had already
+  -- approved. Unreviewed legacy_credit_amount remains quarantined below.
+  for r in
+    select owner_id, coalesce(sum(available_credit_amount),0)::numeric(12,2) as approved_credit
+    from public.subscriptions
+    group by owner_id
+    having coalesce(sum(available_credit_amount),0) > 0
+  loop
+    update public.owner_subscription_accounts
+    set credit_balance = credit_balance + r.approved_credit,
+        outstanding_balance = greatest(
+          next_monthly_fee - (credit_balance + r.approved_credit), 0
+        ),
+        updated_at = now()
+    where owner_id = r.owner_id
+    returning credit_balance into v_credit_after;
+
+    if v_credit_after is not null then
+      insert into public.owner_subscription_ledger (
+        owner_id, entry_type, amount, amount_applied,
+        credit_balance_after, next_payment_at_after, description
+      ) select
+        r.owner_id, 'admin_adjustment', r.approved_credit, 0,
+        v_credit_after, next_payment_at,
+        'Previously administrator-approved property subscription credit transferred to the owner-level subscription wallet during billing cutover.'
+      from public.owner_subscription_accounts
+      where owner_id = r.owner_id;
+    end if;
+
+    -- Prevent the legacy property payment path from spending the same credit.
+    update public.subscriptions
+    set available_credit_amount = 0
+    where owner_id = r.owner_id;
+  end loop;
+end;
+$;
+
 create table if not exists public.owner_subscription_credit_adjustments (
   id uuid primary key default gen_random_uuid(),
   owner_id uuid not null references public.profiles(id) on delete restrict,
@@ -608,7 +650,8 @@ begin
   update public.subscriptions
   set legacy_credit_reviewed_amount = coalesce(legacy_credit_amount,0),
       legacy_credit_reviewed_at = now(),
-      legacy_credit_reviewed_by = v_admin
+      legacy_credit_reviewed_by = v_admin,
+      available_credit_amount = 0
   where owner_id = p_owner_id
     and coalesce(legacy_credit_amount,0) > coalesce(legacy_credit_reviewed_amount,0);
 
