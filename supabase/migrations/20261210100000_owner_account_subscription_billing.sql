@@ -1054,6 +1054,83 @@ $$;
 revoke all on function public.get_jumaa_account_access_state() from public, anon;
 grant execute on function public.get_jumaa_account_access_state() to authenticated;
 
+create or replace function public.review_jumaa_owner_legacy_credit(
+  p_owner_id uuid,
+  p_approved_amount numeric,
+  p_reason text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $
+declare
+  v_admin uuid := auth.uid();
+  v_sub public.owner_subscriptions%rowtype;
+  v_available numeric(12,2);
+  v_new_credit numeric(12,2);
+begin
+  if v_admin is null or not exists (
+    select 1 from public.profiles p where p.id = v_admin and lower(p.role) = 'jumaa_owner'
+  ) then
+    raise exception 'Only the JUMAA platform owner can review historical subscription credit.';
+  end if;
+  if p_approved_amount is null or p_approved_amount <= 0 then
+    raise exception 'Enter a positive amount to approve.';
+  end if;
+  if p_reason is null or length(trim(p_reason)) < 5 then
+    raise exception 'A review reason of at least five characters is required.';
+  end if;
+
+  select * into v_sub
+  from public.owner_subscriptions
+  where owner_id = p_owner_id
+  for update;
+  if not found then raise exception 'Owner subscription was not found.'; end if;
+
+  v_available := greatest(v_sub.legacy_credit_amount - v_sub.legacy_credit_reviewed_amount, 0);
+  if p_approved_amount > v_available then
+    raise exception 'The approved amount exceeds the unreviewed historical credit.';
+  end if;
+
+  v_new_credit := v_sub.credit_balance + p_approved_amount;
+  update public.owner_subscriptions
+  set legacy_credit_reviewed_amount = legacy_credit_reviewed_amount + p_approved_amount,
+      credit_balance = v_new_credit,
+      updated_at = now()
+  where id = v_sub.id;
+
+  insert into public.owner_subscription_ledger (
+    owner_subscription_id, owner_id, entry_type, amount, balance_after, description
+  ) values (
+    v_sub.id, v_sub.owner_id, 'admin_adjustment', p_approved_amount, v_new_credit,
+    'Historical subscription credit approved by JUMAA administrator: ' || trim(p_reason)
+  );
+
+  insert into public.notifications (
+    user_id, title, message, type, is_read, sender_type, sender_name
+  ) values (
+    p_owner_id,
+    'Historical JUMAA subscription credit approved',
+    'JUMAA reviewed your previous property subscription records and approved KES '
+      || to_char(p_approved_amount, 'FM999,999,990.00')
+      || ' as advance subscription credit. Your available credit is now KES '
+      || to_char(v_new_credit, 'FM999,999,990.00') || '.',
+    'subscription_credit_adjustment', false, 'jumaa_owner', 'JUMAA Support'
+  );
+
+  return jsonb_build_object(
+    'success', true,
+    'approved_amount', p_approved_amount,
+    'available_credit', v_new_credit,
+    'legacy_credit_remaining', v_available - p_approved_amount
+  );
+end;
+$;
+
+revoke all on function public.review_jumaa_owner_legacy_credit(uuid, numeric, text) from public, anon;
+grant execute on function public.review_jumaa_owner_legacy_credit(uuid, numeric, text) to authenticated;
+
 create or replace function public.claim_jumaa_owner_subscription_reminder(p_event_id uuid)
 returns boolean
 language plpgsql
