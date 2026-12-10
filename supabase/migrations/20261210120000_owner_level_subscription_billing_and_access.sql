@@ -1057,7 +1057,7 @@ declare
   v_tables text[] := array[
     'properties','units','tenant_assignments','bookings','booking_requests',
     'rent_charge_records','rent_payment_allocations','rent_payment_records',
-    'rent_reminders','rent_collection_accounts','rent_settings','payments',
+    'rent_reminders','payments',
     'maintenance_requests','property_boosts','property_images','property_likes',
     'unit_images','subscriptions','subscription_payments'
   ];
