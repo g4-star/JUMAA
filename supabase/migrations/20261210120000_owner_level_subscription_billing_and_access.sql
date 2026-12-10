@@ -103,6 +103,19 @@ create index if not exists owner_subscription_reminders_pending_idx
   on public.owner_subscription_reminder_events(status, created_at)
   where status in ('pending','failed');
 
+alter table public.owner_subscription_reminder_events
+  add column if not exists payment_id uuid references public.owner_subscription_payments(id) on delete set null,
+  add column if not exists payment_reference text,
+  add column if not exists payment_url text;
+
+alter table public.owner_notifications
+  add column if not exists billing_event_id uuid,
+  add column if not exists action_url text;
+
+create unique index if not exists owner_notifications_billing_event_unique
+  on public.owner_notifications(billing_event_id)
+  where billing_event_id is not null;
+
 alter table public.owner_subscription_accounts enable row level security;
 alter table public.owner_subscription_payments enable row level security;
 alter table public.owner_subscription_ledger enable row level security;
