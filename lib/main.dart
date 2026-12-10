@@ -918,6 +918,8 @@ class _DashboardPageState extends State<DashboardPage> {
   String _suspensionReason = '';
   final JumaaSubscriptionAccessService _subscriptionAccess =
       const JumaaSubscriptionAccessService();
+  Timer? _subscriptionAccessTimer;
+  bool _accessCheckRunning = false;
   final GlobalKey<_TenantsPageState> _tenantsPageKey =
       GlobalKey<_TenantsPageState>();
 
@@ -930,9 +932,21 @@ class _DashboardPageState extends State<DashboardPage> {
     super.initState();
     _checkAccountStatus();
     _reloadDashboardData();
+    _subscriptionAccessTimer = Timer.periodic(
+      const Duration(seconds: 30),
+      (_) => _checkAccountStatus(),
+    );
+  }
+
+  @override
+  void dispose() {
+    _subscriptionAccessTimer?.cancel();
+    super.dispose();
   }
 
   Future<void> _checkAccountStatus() async {
+    if (_accessCheckRunning) return;
+    _accessCheckRunning = true;
     try {
       final user = OpenNestStore.supabase.auth.currentUser;
 
@@ -967,10 +981,11 @@ class _DashboardPageState extends State<DashboardPage> {
 
       if (!mounted) return;
 
+      final accessModeChanged = subscriptionRestricted != _subscriptionRestricted;
       setState(() {
         _isSuspended = role == 'owner' && status == 'suspended';
         _subscriptionRestricted = subscriptionRestricted;
-        currentIndex = subscriptionRestricted ? 0 : currentIndex;
+        if (accessModeChanged) currentIndex = 0;
         _suspensionReason =
             profile?['suspension_reason']?.toString().trim() ?? '';
         _checkingAccountStatus = false;
@@ -981,6 +996,8 @@ class _DashboardPageState extends State<DashboardPage> {
       setState(() {
         _checkingAccountStatus = false;
       });
+    } finally {
+      _accessCheckRunning = false;
     }
   }
 
