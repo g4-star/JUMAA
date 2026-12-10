@@ -314,9 +314,14 @@ class _ApartmentAppState extends State<ApartmentApp> {
 
   Future<void> _loadThemeMode(String? userId) async {
     final generation = ++_themeLoadGeneration;
-    final enabled = userId == null
-        ? false
-        : await _themePreferences.load(userId);
+    var enabled = false;
+    try {
+      enabled = userId == null
+          ? false
+          : await _themePreferences.load(userId);
+    } catch (error) {
+      debugPrint('DARK MODE: Could not load account preference: $error');
+    }
 
     if (!mounted ||
         generation != _themeLoadGeneration ||
@@ -334,7 +339,9 @@ class _ApartmentAppState extends State<ApartmentApp> {
     final client = Supabase.instance.client;
     final userId = client.auth.currentUser?.id;
 
-    if (userId == null) return;
+    if (userId == null || !mounted || client.auth.currentUser?.id != userId) {
+      return;
+    }
 
     // Apply immediately so the switch never waits for disk I/O.
     _themeUserId = userId;
