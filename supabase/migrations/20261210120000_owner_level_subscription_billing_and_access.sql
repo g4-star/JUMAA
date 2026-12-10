@@ -400,12 +400,16 @@ begin
     set trial_started_at = coalesce(r.first_trial_started_at, a.trial_started_at),
         trial_ends_at = coalesce(r.latest_trial_through, a.trial_ends_at),
         next_payment_at = greatest(
-          coalesce(r.latest_paid_through, r.latest_trial_through, now()),
+          coalesce(r.latest_paid_through, now()),
+          coalesce(r.latest_trial_through, now()),
           now()
         ),
         billing_anchor_day = extract(day from (
-          greatest(coalesce(r.latest_paid_through, r.latest_trial_through, now()), now())
-          at time zone 'Africa/Nairobi'
+          greatest(
+            coalesce(r.latest_paid_through, now()),
+            coalesce(r.latest_trial_through, now()),
+            now()
+          ) at time zone 'Africa/Nairobi'
         ))::smallint,
         status = case
           when r.latest_paid_through > now() then 'active'
@@ -471,13 +475,17 @@ begin
     raise exception 'Approved credit must be zero or greater.';
   end if;
 
+  perform 1
+  from public.subscriptions
+  where owner_id = p_owner_id
+  for update;
+
   select coalesce(sum(greatest(
     coalesce(legacy_credit_amount,0) - coalesce(legacy_credit_reviewed_amount,0), 0
   )),0)
   into v_pending
   from public.subscriptions
-  where owner_id = p_owner_id
-  for update;
+  where owner_id = p_owner_id;
 
   if p_approved_amount > v_pending then
     raise exception 'Approved credit cannot exceed the pending historical credit.';
@@ -749,6 +757,11 @@ begin
     where p.id = p_owner_id and p.role = 'owner'
   ) then
     raise exception 'Property owner account not found.';
+  end if;
+  if not exists (
+    select 1 from public.owner_subscription_accounts a where a.owner_id = p_owner_id
+  ) then
+    raise exception 'The owner subscription account has not been created yet.';
   end if;
   if p_request_id is not null and not exists (
     select 1 from public.owner_requests r
