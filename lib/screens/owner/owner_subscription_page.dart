@@ -20,6 +20,7 @@ class _OwnerSubscriptionPageState extends State<OwnerSubscriptionPage>
   Map<String, dynamic>? _subscription;
   List<Map<String, dynamic>> _properties = [];
   List<Map<String, dynamic>> _payments = [];
+  List<Map<String, dynamic>> _ledger = [];
   List<Map<String, dynamic>> _legacyPayments = [];
 
   double _number(dynamic value) =>
@@ -190,6 +191,13 @@ class _OwnerSubscriptionPageState extends State<OwnerSubscriptionPage>
           .order('created_at', ascending: false)
           .limit(30);
 
+      final ledgerRows = await _supabase
+          .from('owner_subscription_ledger')
+          .select('id,entry_type,amount,period_start,period_end,rental_value_snapshot,description,created_at')
+          .eq('owner_id', user.id)
+          .order('created_at', ascending: false)
+          .limit(50);
+
       final legacyPaymentRows = await _supabase
           .from('subscription_payments')
           .select('id,amount,status,reference,paid_at,created_at')
@@ -202,6 +210,7 @@ class _OwnerSubscriptionPageState extends State<OwnerSubscriptionPage>
         _subscription = Map<String, dynamic>.from(subscriptionResponse);
         _properties = properties;
         _payments = List<Map<String, dynamic>>.from(paymentRows);
+        _ledger = List<Map<String, dynamic>>.from(ledgerRows);
         _legacyPayments = List<Map<String, dynamic>>.from(legacyPaymentRows);
         _loading = false;
       });
@@ -362,6 +371,66 @@ class _OwnerSubscriptionPageState extends State<OwnerSubscriptionPage>
               : 'View',
           style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
         ),
+      ),
+    );
+  }
+
+  Widget _ledgerCard(Map<String, dynamic> entry) {
+    final type = entry['entry_type']?.toString() ?? 'activity';
+    final amount = _number(entry['amount']);
+    final isCharge = type == 'monthly_charge';
+    final isCreditApplied = type == 'credit_applied';
+    final isPositiveCredit = type == 'credit_created';
+    final title = switch (type) {
+      'monthly_charge' => 'Monthly subscription charge',
+      'payment_received' => 'Payment received',
+      'credit_created' => 'Advance credit created',
+      'credit_applied' => 'Advance credit applied',
+      'payment_reversed' => 'Payment reversed',
+      'suspension' => 'Subscription access suspended',
+      'temporary_access' => 'Temporary access granted',
+      'admin_adjustment' => 'Administrator adjustment',
+      _ => type.replaceAll('_', ' ').toUpperCase(),
+    };
+    final rentalSnapshot = _number(entry['rental_value_snapshot']);
+    final periodStart = entry['period_start']?.toString();
+    final periodEnd = entry['period_end']?.toString();
+    final details = <String>[
+      entry['description']?.toString() ?? '',
+      if (periodStart != null && periodStart.isNotEmpty && periodEnd != null && periodEnd.isNotEmpty)
+        'Period ${_date(periodStart)} – ${_date(periodEnd)}',
+      if (rentalSnapshot > 0) 'Rental value used: ${_money(rentalSnapshot)}',
+      _date(entry['created_at']),
+    ].where((value) => value.isNotEmpty).toList();
+
+    final amountColor = isCharge
+        ? Colors.red
+        : isCreditApplied
+            ? Colors.orange
+            : (type == 'payment_received' || isPositiveCredit)
+                ? Colors.green
+                : Theme.of(context).colorScheme.onSurface;
+
+    return Card(
+      margin: const EdgeInsets.only(bottom: 8),
+      child: ListTile(
+        leading: Icon(
+          isCharge
+              ? Icons.receipt_long_outlined
+              : isCreditApplied || isPositiveCredit
+                  ? Icons.account_balance_wallet_outlined
+                  : type == 'payment_received'
+                      ? Icons.payments_outlined
+                      : Icons.history,
+        ),
+        title: Text(title, style: const TextStyle(fontWeight: FontWeight.w800)),
+        subtitle: Text(details.join(' • ')),
+        trailing: amount == 0
+            ? const Text('—')
+            : Text(
+                '${amount < 0 ? '−' : ''}${_money(amount.abs())}',
+                style: TextStyle(fontWeight: FontWeight.w900, color: amountColor),
+              ),
       ),
     );
   }
@@ -637,6 +706,23 @@ class _OwnerSubscriptionPageState extends State<OwnerSubscriptionPage>
                       else
                         ..._properties.map(_propertyCard),
                       const SizedBox(height: 12),
+                      const SizedBox(height: 16),
+                      Text(
+                        'Subscription account activity',
+                        style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w900,
+                            ),
+                      ),
+                      const SizedBox(height: 8),
+                      if (_ledger.isEmpty)
+                        const Card(
+                          child: Padding(
+                            padding: EdgeInsets.all(16),
+                            child: Text('No subscription charges or credit activity yet.'),
+                          ),
+                        )
+                      else
+                        ..._ledger.map(_ledgerCard),
                       Text(
                         'Payment history',
                         style: Theme.of(context).textTheme.titleMedium?.copyWith(
