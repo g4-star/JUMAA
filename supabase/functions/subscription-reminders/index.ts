@@ -128,6 +128,7 @@ async function processOwnerSubscriptionReminders() {
       const profile = (await profileResponse.json())[0];
       const account = (await accountResponse.json())[0];
       if (!profile || !account) throw new Error("The subscription owner or account no longer exists.");
+      if (!profile.email) throw new Error("The owner profile needs an email address before subscription reminders can be delivered.");
 
       const eventDueAt = new Date(event.due_at).getTime();
       const accountDueAt = new Date(account.next_payment_at).getTime();
