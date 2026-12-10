@@ -107,6 +107,8 @@ async function sendPush(token: string, title: string, message: string, ownerSubs
   if (!response.ok) throw new Error(`FCM delivery failed: ${response.status}`);
 }
 
+// Persist each channel as soon as it succeeds so a later channel failure does
+// not cause already-delivered in-app, push, or email reminders to be repeated.
 async function checkpointReminderEvent(eventId: string, values: Record<string, unknown>) {
   const response = await db(
     `owner_subscription_reminder_events?id=eq.${encodeURIComponent(eventId)}`,
