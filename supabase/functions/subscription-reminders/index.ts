@@ -120,7 +120,7 @@ async function processOwnerSubscriptionReminders() {
     try {
       const [profileResponse, accountResponse] = await Promise.all([
         db(`profiles?id=eq.${encodeURIComponent(event.owner_id)}&select=id,full_name,email`),
-        db(`owner_subscription_accounts?owner_id=eq.${encodeURIComponent(event.owner_id)}&select=owner_id,next_monthly_fee,credit_balance,next_payment_at,status,extension_until`),
+        db(`owner_subscription_accounts?owner_id=eq.${encodeURIComponent(event.owner_id)}&select=owner_id,next_monthly_fee,credit_balance,next_payment_at,status,extension_until,missing_rent_unit_count`),
       ]);
       if (!profileResponse.ok || !accountResponse.ok) {
         throw new Error("Could not load the subscription owner or account.");
@@ -128,6 +128,27 @@ async function processOwnerSubscriptionReminders() {
       const profile = (await profileResponse.json())[0];
       const account = (await accountResponse.json())[0];
       if (!profile || !account) throw new Error("The subscription owner or account no longer exists.");
+
+      const eventDueAt = new Date(event.due_at).getTime();
+      const accountDueAt = new Date(account.next_payment_at).getTime();
+      const extensionExpiry = account.extension_until
+        ? new Date(account.extension_until).getTime()
+        : null;
+      const isObsolete =
+        Number(account.missing_rent_unit_count ?? 0) > 0 ||
+        String(account.status) === "cancelled" ||
+        (String(event.event_type) === "extension_ending"
+          ? extensionExpiry === null || extensionExpiry !== eventDueAt
+          : accountDueAt > eventDueAt);
+      if (isObsolete) {
+        await db(`owner_subscription_reminder_events?id=eq.${encodeURIComponent(event.id)}`, {
+          method: "PATCH",
+          headers: { Prefer: "return=minimal" },
+          body: JSON.stringify({ status: "cancelled", locked_at: null }),
+        });
+        results.push({ id: event.id, status: "cancelled", reason: "The billing period or access extension has changed." });
+        continue;
+      }
 
       const fee = Number(account.next_monthly_fee ?? 0);
       const credit = Number(account.credit_balance ?? 0);
