@@ -973,13 +973,14 @@ class _DashboardPageState extends State<DashboardPage> {
           profile?['account_status']?.toString().toLowerCase().trim() ??
           'active';
 
-      final subscriptionRestricted = role == 'owner'
+      final accessModeResult = role == 'owner'
           ? await _subscriptionAccess.isRestricted(
               client: OpenNestStore.supabase,
             )
           : false;
-
       if (!mounted) return;
+      final subscriptionRestricted =
+          accessModeResult ?? _subscriptionRestricted;
 
       final accessModeChanged = subscriptionRestricted != _subscriptionRestricted;
       setState(() {
@@ -1118,10 +1119,17 @@ class _DashboardPageState extends State<DashboardPage> {
   Future<void> _selectPage(int index) async {
     if (!mounted) return;
     final wasRestricted = _subscriptionRestricted;
-    final restricted = await _subscriptionAccess.isRestricted(
+    final restrictedResult = await _subscriptionAccess.isRestricted(
       client: OpenNestStore.supabase,
     );
     if (!mounted) return;
+    if (restrictedResult == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not verify subscription access. Check your connection and try again.')),
+      );
+      return;
+    }
+    final restricted = restrictedResult;
 
     if (restricted) {
       final nextIndex = wasRestricted
@@ -9448,7 +9456,7 @@ class _TenantDashboardPageState extends State<TenantDashboardPage> {
     final restricted = await _subscriptionAccess.isRestricted(
       client: OpenNestStore.supabase,
     );
-    if (!mounted) return;
+    if (!mounted || restricted == null) return;
     if (restricted != _subscriptionRestricted) {
       setState(() {
         _subscriptionRestricted = restricted;
