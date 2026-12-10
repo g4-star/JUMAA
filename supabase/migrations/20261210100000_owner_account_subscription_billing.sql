@@ -603,14 +603,6 @@ begin
           r.id, r.owner_id, 'suspension', 0, r.outstanding_balance,
           'Account access was restricted after the 24-hour post-renewal payment window.'
         );
-        insert into public.notifications (
-          user_id, title, message, type, is_read, sender_type, sender_name
-        ) values (
-          r.owner_id,
-          'JUMAA subscription account suspended',
-          'Your JUMAA subscription remains unpaid after the 24-hour payment window. Your owner account is now in restricted mode. You can still access Messages, Settings and Subscriptions to pay or request temporary access.',
-          'subscription_suspended', false, 'jumaa', 'JUMAA'
-        );
         v_suspended := v_suspended + 1;
       end if;
     end if;
