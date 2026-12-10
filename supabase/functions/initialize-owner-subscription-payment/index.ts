@@ -84,7 +84,12 @@ Deno.serve(async (req: Request) => {
 
     const body = await req.json().catch(() => ({}));
     const amount = Number(body?.amount ?? defaultAmount);
-    if (!Number.isFinite(amount) || amount <= 0 || Math.round(amount * 100) !== amount * 100) {
+    const amountInMinorUnits = Math.round(amount * 100);
+    if (
+      !Number.isFinite(amount) ||
+      amount <= 0 ||
+      Math.abs(amount * 100 - amountInMinorUnits) > 1e-7
+    ) {
       return json({
         success: false,
         error: "Enter a valid payment amount greater than zero, with no more than two decimal places.",
@@ -136,7 +141,7 @@ Deno.serve(async (req: Request) => {
       headers: { Authorization: `Bearer ${PAYSTACK_SECRET_KEY}`, "Content-Type": "application/json" },
       body: JSON.stringify({
         email,
-        amount: Math.round(amount * 100),
+        amount: amountInMinorUnits,
         currency: "KES",
         reference,
         channels: ["mobile_money", "card", "bank"],
