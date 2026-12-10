@@ -570,12 +570,12 @@ begin
         'Previously administrator-approved property subscription credit transferred to the owner-level subscription wallet during billing cutover.'
       from public.owner_subscription_accounts
       where owner_id = r.owner_id;
-    end if;
 
-    -- Prevent the legacy property payment path from spending the same credit.
-    update public.subscriptions
-    set available_credit_amount = 0
-    where owner_id = r.owner_id;
+      -- Prevent the legacy property payment path from spending the same credit.
+      update public.subscriptions
+      set available_credit_amount = 0
+      where owner_id = r.owner_id;
+    end if;
   end loop;
 end;
 $;
