@@ -479,7 +479,7 @@ Deno.serve(async (req) => {
             type: notificationType,
             owner_notification_id: String(notification.id),
             ...(notificationType.startsWith("subscription_")
-              ? { screen: "owner_subscription", action: "pay_now" }
+              ? { screen: "owner-subscription", action: "pay_now" }
               : {}),
           });
           pushResults.push({ token_id: token.id, success: true });
@@ -958,9 +958,9 @@ Deno.serve(async (req) => {
             notification_id: String(notification.id),
             property_id: String(notification.property_id ?? ""),
             ...(isSubscriptionSupportRequest
-              ? { screen: "subscription_assistance_requests", action: "review_request" }
+              ? { screen: "subscription-assistance-requests", action: "review_request" }
               : notificationType.startsWith("subscription_")
-                ? { screen: "owner_subscription", action: "pay_now" }
+                ? { screen: "owner-subscription", action: "pay_now" }
                 : {}),
           });
 
