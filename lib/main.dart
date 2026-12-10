@@ -16007,6 +16007,18 @@ class _RegisterApartmentPageState extends State<RegisterApartmentPage> {
     final propertyName = _propertyNameController.text.trim();
     final location = _selectedArea!;
     final address = _addressController.text.trim();
+    final numberOfUnits = int.tryParse(_unitsController.text.trim()) ?? 0;
+    if (numberOfUnits < 1 || numberOfUnits > 500) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Enter between 1 and 500 units.')),
+      );
+      return;
+    }
+    final unitRents = await showUnitRentEntryDialog(
+      context,
+      unitCount: numberOfUnits,
+    );
+    if (unitRents == null || !mounted) return;
 
     setState(() {
       _isCreating = true;
@@ -16075,10 +16087,10 @@ class _RegisterApartmentPageState extends State<RegisterApartmentPage> {
       // ----------------------------------------------------------
       debugPrint('PROPERTY INSERT: START');
 
-      final insertedProperty = await OpenNestStore.supabase
-          .from('properties')
-          .insert({
-            'owner_id': user.id,
+      final insertedPropertyResponse = await OpenNestStore.supabase.rpc(
+        'create_owner_property_with_units',
+        params: {
+          'p_property': {
             'name': propertyName,
             'county': _selectedCounty!,
             'subcounty': _selectedSubcounty!,
@@ -16092,37 +16104,23 @@ class _RegisterApartmentPageState extends State<RegisterApartmentPage> {
             'mpesa_paybill_number': '',
             'mpesa_account_number': '',
             'payments_enabled': false,
-          })
-          .select()
-          .single();
+          },
+          'p_unit_rents': unitRents,
+        },
+      );
+      if (insertedPropertyResponse is! Map) {
+        throw Exception('JUMAA did not return the created property.');
+      }
+      final insertedProperty =
+          Map<String, dynamic>.from(insertedPropertyResponse);
+      final propertyId = insertedProperty['id']?.toString() ?? '';
+      if (propertyId.isEmpty) {
+        throw Exception('The new property ID was not returned.');
+      }
 
       debugPrint('PROPERTY INSERT: SUCCESS');
       debugPrint('PROPERTY INSERT RESULT: $insertedProperty');
-
-      debugPrint('REGISTRATION STEP 3: Property created');
-
-      // ----------------------------------------------------------
-      // 4. Create the requested units in Supabase.
-      // ----------------------------------------------------------
-      final numberOfUnits = int.tryParse(_unitsController.text.trim()) ?? 0;
-
-      final propertyId = insertedProperty['id']?.toString() ?? '';
-
-      if (propertyId.isNotEmpty && numberOfUnits > 0) {
-        final unitRows = List.generate(
-          numberOfUnits,
-          (index) => {
-            'property_id': propertyId,
-            'unit_number': '${index + 1}',
-            'unit_type': 'Apartment',
-            'description': '',
-            'monthly_rent': 0,
-            'status': 'vacant',
-          },
-        );
-
-        await OpenNestStore.supabase.from('units').insert(unitRows);
-      }
+      debugPrint('REGISTRATION STEP 3: Property and units created');
 
       // ----------------------------------------------------------
       // 5. Keep the existing local owner system working.
