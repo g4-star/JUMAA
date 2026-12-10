@@ -252,7 +252,7 @@ class _LandlordDashboardPageState extends State<LandlordDashboardPage> {
 
   Future<void> _refreshSubscriptionAccess() async {
     final restricted = await _subscriptionAccess.isRestricted(client: _supabase);
-    if (!mounted) return;
+    if (!mounted || restricted == null) return;
     if (restricted != _subscriptionRestricted) {
       setState(() {
         _subscriptionRestricted = restricted;
@@ -318,8 +318,15 @@ class _LandlordDashboardPageState extends State<LandlordDashboardPage> {
     debugPrint('LANDLORD NAV DEBUG: _openPage called with index=$index');
     if (!mounted) return;
     final wasRestricted = _subscriptionRestricted;
-    final restricted = await _subscriptionAccess.isRestricted(client: _supabase);
+    final restrictedResult = await _subscriptionAccess.isRestricted(client: _supabase);
     if (!mounted) return;
+    if (restrictedResult == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not verify subscription access. Check your connection and try again.')),
+      );
+      return;
+    }
+    final restricted = restrictedResult;
 
     if (restricted) {
       final nextIndex = wasRestricted
