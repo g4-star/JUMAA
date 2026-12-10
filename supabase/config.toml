@@ -20,7 +20,9 @@ entrypoint = "./functions/reset-jumaa-owner-password/index.ts"
 verify_jwt = true
 
 [functions.send-jumaa-notification]
-verify_jwt = true
+# This endpoint validates a Vault-backed webhook secret or a real user JWT itself.
+# Supabase gateway JWT verification must stay off so the database webhook can reach it.
+verify_jwt = false
 
 [functions.subscription-reminders]
 verify_jwt = true
