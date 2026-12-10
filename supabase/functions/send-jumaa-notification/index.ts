@@ -172,6 +172,85 @@ async function sendFcmNotification(
   }
 }
 
+async function authenticateCaller(
+  req: Request,
+  supabaseUrl: string,
+  serviceRoleKey: string,
+  anonKey: string | undefined,
+): Promise<{ id: string; role: string } | null> {
+  const authorization = req.headers.get("Authorization") ?? "";
+  if (!anonKey || !authorization.startsWith("Bearer ")) return null;
+
+  const authResponse = await fetch(`${supabaseUrl}/auth/v1/user`, {
+    headers: { apikey: anonKey, Authorization: authorization },
+  });
+  if (!authResponse.ok) return null;
+
+  const caller = await authResponse.json();
+  if (!caller?.id) return null;
+
+  const profileResponse = await fetch(
+    `${supabaseUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(caller.id)}&select=role`,
+    {
+      headers: {
+        apikey: serviceRoleKey,
+        Authorization: `Bearer ${serviceRoleKey}`,
+      },
+    },
+  );
+  if (!profileResponse.ok) return null;
+  const profiles = await profileResponse.json();
+
+  return {
+    id: String(caller.id),
+    role: String(profiles[0]?.role ?? "").trim().toLowerCase(),
+  };
+}
+
+function constantTimeEquals(left: string, right: string): boolean {
+  const leftBytes = new TextEncoder().encode(left);
+  const rightBytes = new TextEncoder().encode(right);
+  let difference = leftBytes.length ^ rightBytes.length;
+  const length = Math.max(leftBytes.length, rightBytes.length);
+
+  for (let i = 0; i < length; i++) {
+    difference |= (leftBytes[i] ?? 0) ^ (rightBytes[i] ?? 0);
+  }
+
+  return difference === 0;
+}
+
+async function isTrustedDatabaseWebhook(
+  req: Request,
+  supabaseUrl: string,
+  serviceRoleKey: string,
+): Promise<boolean> {
+  const suppliedSecret = req.headers.get("x-jumaa-notification-secret");
+  if (!suppliedSecret) return false;
+
+  const response = await fetch(
+    `${supabaseUrl}/rest/v1/rpc/get_jumaa_notification_webhook_secret`,
+    {
+      method: "POST",
+      headers: {
+        apikey: serviceRoleKey,
+        Authorization: `Bearer ${serviceRoleKey}`,
+        "Content-Type": "application/json",
+      },
+      body: "{}",
+    },
+  );
+
+  if (!response.ok) {
+    console.error("Could not verify the notification webhook secret.");
+    throw new Error("Notification webhook authentication is unavailable.");
+  }
+
+  const expectedSecret = await response.json();
+  return typeof expectedSecret === "string" &&
+    constantTimeEquals(suppliedSecret, expectedSecret);
+}
+
 function escapeHtml(value: string): string {
   return value
     .replace(/&/g, "&amp;")
@@ -287,6 +366,21 @@ Deno.serve(async (req) => {
     }
 
     const body = await req.json();
+    const trustedWebhook = await isTrustedDatabaseWebhook(
+      req,
+      SUPABASE_URL,
+      SUPABASE_SERVICE_ROLE_KEY,
+    );
+
+    if (
+      req.headers.has("x-jumaa-notification-secret") &&
+      !trustedWebhook
+    ) {
+      return new Response(
+        JSON.stringify({ success: false, error: "Invalid webhook authentication." }),
+        { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+      );
+    }
 
     // ============================================================
     // SUBSCRIPTION PAYMENT / RESCHEDULE NOTIFICATIONS
@@ -314,37 +408,22 @@ Deno.serve(async (req) => {
       }
       const notification = notificationRows[0];
 
-      // A user can dispatch only their own notification. Platform admins and
-      // trusted server-to-server calls may dispatch notifications for owners.
-      const authorization = req.headers.get("Authorization") ?? "";
-      const isServiceRole = authorization === `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`;
-      if (!isServiceRole) {
-        if (!SUPABASE_ANON_KEY || !authorization.startsWith("Bearer ")) {
+      // Direct user dispatch is limited to the notification owner or
+      // the platform owner. Trusted webhook calls are authenticated separately.
+      if (!trustedWebhook) {
+        const caller = await authenticateCaller(
+          req,
+          SUPABASE_URL,
+          SUPABASE_SERVICE_ROLE_KEY,
+          SUPABASE_ANON_KEY,
+        );
+        if (!caller) {
           return new Response(
-            JSON.stringify({ success: false, error: "Authentication is required." }),
+            JSON.stringify({ success: false, error: "A valid user session is required." }),
             { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } },
           );
         }
-        const authResponse = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
-          headers: { apikey: SUPABASE_ANON_KEY, Authorization: authorization },
-        });
-        if (!authResponse.ok) {
-          return new Response(
-            JSON.stringify({ success: false, error: "Your session is invalid." }),
-            { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } },
-          );
-        }
-        const caller = await authResponse.json();
-        let authorized = caller.id === notification.owner_id;
-        if (!authorized) {
-          const callerProfileResponse = await fetch(
-            `${SUPABASE_URL}/rest/v1/profiles?id=eq.${encodeURIComponent(caller.id)}&select=role`,
-            { headers: supabaseHeaders },
-          );
-          const callerProfiles = callerProfileResponse.ok ? await callerProfileResponse.json() : [];
-          authorized = callerProfiles[0]?.role?.toString().toLowerCase() === "jumaa_owner";
-        }
-        if (!authorized) {
+        if (caller.id !== notification.owner_id && caller.role !== "jumaa_owner") {
           return new Response(
             JSON.stringify({ success: false, error: "You cannot dispatch another owner's notification." }),
             { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } },
@@ -445,6 +524,27 @@ Deno.serve(async (req) => {
       ownerRequestId &&
       (ownerRequestAction === "accepted" || ownerRequestAction === "rejected")
     ) {
+      if (!trustedWebhook) {
+        const caller = await authenticateCaller(
+          req,
+          SUPABASE_URL,
+          SUPABASE_SERVICE_ROLE_KEY,
+          SUPABASE_ANON_KEY,
+        );
+        if (!caller) {
+          return new Response(
+            JSON.stringify({ success: false, error: "A valid user session is required." }),
+            { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+          );
+        }
+        if (caller.role !== "jumaa_owner") {
+          return new Response(
+            JSON.stringify({ success: false, error: "Only the JUMAA platform owner can dispatch owner-request notifications." }),
+            { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+          );
+        }
+      }
+
       const supabaseHeaders = {
         apikey: SUPABASE_SERVICE_ROLE_KEY,
         Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
@@ -664,6 +764,13 @@ Deno.serve(async (req) => {
       body?.type === "notification" ||
       body?.notification_id
     ) {
+      if (!trustedWebhook) {
+        return new Response(
+          JSON.stringify({ success: false, error: "Only authenticated database notification webhooks may dispatch this event." }),
+          { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+        );
+      }
+
       if (!notificationId) {
         return new Response(
           JSON.stringify({
@@ -912,6 +1019,13 @@ Deno.serve(async (req) => {
             "Content-Type": "application/json",
           },
         },
+      );
+    }
+
+    if (!trustedWebhook) {
+      return new Response(
+        JSON.stringify({ success: false, error: "Only authenticated server events may dispatch booking notifications." }),
+        { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } },
       );
     }
 
