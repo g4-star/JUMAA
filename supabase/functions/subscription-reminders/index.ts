@@ -323,7 +323,7 @@ Deno.serve(async (req: Request) => {
                 <p><strong>Current monthly subscription:</strong> KES ${Number(subscription.current_monthly_fee ?? 0).toLocaleString("en-KE")}</p>
                 <p><strong>Amount currently due:</strong> KES ${amountDue.toLocaleString("en-KE")}</p>
                 <p><strong>Advance credit:</strong> KES ${Number(subscription.credit_balance ?? 0).toLocaleString("en-KE")}</p>
-                <p><a href="jumaa://subscription" style="display:inline-block;padding:12px 20px;background:#075e54;color:#fff;text-decoration:none;border-radius:6px;font-weight:bold">Pay Now</a></p>
+                <p><a href="jumaa://open/owner-subscription" style="display:inline-block;padding:12px 20px;background:#075e54;color:#fff;text-decoration:none;border-radius:6px;font-weight:bold">Pay Now</a></p>
                 <p>If the button does not open JUMAA, open the app and go to Subscriptions.</p>
               </div>`;
             const emailResponse = await fetch("https://api.brevo.com/v3/smtp/email", {
