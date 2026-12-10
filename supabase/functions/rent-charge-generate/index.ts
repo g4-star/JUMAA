@@ -23,6 +23,9 @@ Deno.serve(async (req) => {
     });
     const { data: { user }, error: authError } = await userClient.auth.getUser();
     if (authError || !user) return json({ error: "Invalid session." }, 401);
+    const { data: accessMode, error: accessError } = await userClient.rpc("get_jumaa_access_mode");
+    if (accessError) return json({ error: "Could not verify subscription access." }, 503);
+    if (accessMode === "restricted") return json({ error: "Rent management is unavailable while the property owner's JUMAA subscription is suspended." }, 403);
 
     const body = await req.json();
     const propertyId = String(body.property_id ?? "").trim();
