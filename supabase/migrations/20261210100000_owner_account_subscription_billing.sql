@@ -712,7 +712,7 @@ begin
         );
       end if;
 
-      if v_due > 0 then
+      if v_fee > 0 then
         insert into public.owner_subscription_ledger (
           owner_subscription_id, owner_id, entry_type, amount, balance_after,
           period_start, period_end, description
