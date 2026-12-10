@@ -335,6 +335,57 @@ begin
 end;
 $$;
 
+create or replace function public.apply_jumaa_owner_subscription_credit()
+returns integer
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $
+declare
+  r record;
+  v_applied integer := 0;
+begin
+  for r in
+    select owner_id, next_monthly_fee, credit_balance, next_payment_at
+    from public.owner_subscription_accounts
+    where status <> 'cancelled'
+      and next_payment_at <= now()
+      and next_monthly_fee > 0
+      and credit_balance >= next_monthly_fee
+    for update
+  loop
+    update public.owner_subscription_accounts
+    set credit_balance = credit_balance - next_monthly_fee,
+        monthly_fee = next_monthly_fee,
+        next_payment_at = date_trunc('day', next_payment_at) + interval '1 month',
+        status = 'active',
+        extension_until = null,
+        extension_reason = null,
+        suspended_at = null,
+        suspension_notified_at = null,
+        outstanding_balance = greatest(next_monthly_fee - (credit_balance - next_monthly_fee), 0),
+        updated_at = now()
+    where owner_id = r.owner_id;
+
+    insert into public.owner_subscription_ledger (
+      owner_id, entry_type, amount, amount_applied,
+      credit_balance_after, next_payment_at_after, description
+    )
+    select owner_id, 'subscription_applied', -r.next_monthly_fee,
+      r.next_monthly_fee, credit_balance, next_payment_at,
+      'Existing subscription credit automatically funded the next monthly billing period.'
+    from public.owner_subscription_accounts
+    where owner_id = r.owner_id;
+
+    v_applied := v_applied + 1;
+  end loop;
+  return v_applied;
+end;
+$;
+
+revoke all on function public.apply_jumaa_owner_subscription_credit() from public, anon, authenticated;
+grant execute on function public.apply_jumaa_owner_subscription_credit() to service_role;
+
 create or replace function public.enforce_jumaa_owner_subscription_suspensions()
 returns integer
 language plpgsql
@@ -345,6 +396,19 @@ declare
   r record;
   v_count integer := 0;
 begin
+  -- Use available credit automatically when a new billing period becomes due.
+  perform public.apply_jumaa_owner_subscription_credit();
+
+  -- Mark unpaid accounts past due as soon as the due time arrives.
+  update public.owner_subscription_accounts
+  set monthly_fee = next_monthly_fee,
+      status = 'past_due',
+      outstanding_balance = greatest(next_monthly_fee - credit_balance, 0),
+      updated_at = now()
+  where status in ('trial','active','past_due')
+    and next_payment_at <= now()
+    and credit_balance < next_monthly_fee;
+
   for r in
     update public.owner_subscription_accounts a
     set status = 'suspended',
