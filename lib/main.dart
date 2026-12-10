@@ -1108,7 +1108,7 @@ class _DashboardPageState extends State<DashboardPage> {
 
     if (restricted) {
       final nextIndex = wasRestricted
-          ? index.clamp(0, 2)
+          ? index.clamp(0, 2).toInt()
           : index == 4
               ? 1
               : index == 7
@@ -1137,7 +1137,7 @@ class _DashboardPageState extends State<DashboardPage> {
         : index;
     setState(() {
       _subscriptionRestricted = false;
-      currentIndex = nextIndex.clamp(0, 7);
+      currentIndex = nextIndex.clamp(0, 7).toInt();
     });
 
     // Refresh occupants when the owner returns to the Tenants tab.
@@ -1204,7 +1204,7 @@ class _DashboardPageState extends State<DashboardPage> {
         }
       },
       child: Scaffold(
-      body: IndexedStack(index: currentIndex, children: pages),
+      body: IndexedStack(index: currentIndex, children: visiblePages),
       bottomNavigationBar: NavigationBarTheme(
         data: const NavigationBarThemeData(
           height: 64,
@@ -9417,6 +9417,28 @@ class TenantDashboardPage extends StatefulWidget {
 
 class _TenantDashboardPageState extends State<TenantDashboardPage> {
   int currentIndex = 0;
+  bool _subscriptionRestricted = false;
+  final JumaaSubscriptionAccessService _subscriptionAccess =
+      const JumaaSubscriptionAccessService();
+
+  @override
+  void initState() {
+    super.initState();
+    _refreshSubscriptionAccess();
+  }
+
+  Future<void> _refreshSubscriptionAccess() async {
+    final restricted = await _subscriptionAccess.isRestricted(
+      client: OpenNestStore.supabase,
+    );
+    if (!mounted) return;
+    if (restricted != _subscriptionRestricted) {
+      setState(() {
+        _subscriptionRestricted = restricted;
+        currentIndex = 0;
+      });
+    }
+  }
 
   Map<String, dynamic> get tenant {
     return widget.tenantProfile;
@@ -9479,75 +9501,121 @@ class _TenantDashboardPageState extends State<TenantDashboardPage> {
     }
   }
 
+  Widget _tenantMessagesPage() => ChatListScreen(
+    tenantProfile: widget.tenantProfile,
+    propertyId: widget.tenantProfile['property_id']?.toString(),
+    propertyName: property['name']?.toString(),
+  );
+
+  Widget _tenantSettingsPage() => SettingsPage(
+    isDarkMode: Theme.of(context).brightness == Brightness.dark,
+    onDarkModeChanged: (enabled) {
+      final state = context.findAncestorStateOfType<_ApartmentAppState>();
+      state?._setDarkMode(enabled);
+    },
+    showLogout: true,
+    tenantProfile: widget.tenantProfile,
+  );
+
   Future<void> _selectPage(int index) async {
     if (!mounted) return;
+    final wasRestricted = _subscriptionRestricted;
+    final restricted = await _subscriptionAccess.isRestricted(
+      client: OpenNestStore.supabase,
+    );
+    if (!mounted) return;
 
-    // Dashboard is always available.
-    if (index == 0) {
+    if (restricted) {
+      final nextIndex = wasRestricted
+          ? index.clamp(0, 1).toInt()
+          : index == 1
+              ? 0
+              : index == 5
+                  ? 1
+                  : 0;
       setState(() {
-        currentIndex = 0;
+        _subscriptionRestricted = true;
+        currentIndex = nextIndex;
+      });
+      if (!wasRestricted && index != 1 && index != 5) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Your property owner subscription is overdue. Messages and Settings remain available.'),
+          ),
+        );
+      }
+      return;
+    }
+
+    if (wasRestricted) {
+      setState(() {
+        _subscriptionRestricted = false;
+        currentIndex = index == 1 ? 5 : 1;
       });
       return;
     }
 
-    final suspended = await _isTenantPropertySuspended();
-
-    if (!mounted) return;
-
-    if (suspended) {
-      debugPrint(
-        'TENANT NAV LOCK: property is suspended; '
-        'blocked index=$index',
-      );
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'This apartment is currently suspended. '
-            'Only your dashboard is accessible.',
-          ),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
-
-      // Make sure the tenant remains on Dashboard.
-      if (currentIndex != 0) {
-        setState(() {
-          currentIndex = 0;
-        });
-      }
-
+    // Dashboard is always available for an unrestricted tenant.
+    if (index == 0) {
+      setState(() => currentIndex = 0);
       return;
     }
 
-    setState(() {
-      currentIndex = index;
-    });
+    final suspended = await _isTenantPropertySuspended();
+    if (!mounted) return;
 
-    debugPrint('TENANT NAV DEBUG: currentIndex changed to $currentIndex');
+    if (suspended) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('This apartment is currently suspended. Only your dashboard is accessible.'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      if (currentIndex != 0) setState(() => currentIndex = 0);
+      return;
+    }
+
+    setState(() => currentIndex = index);
   }
 
-  List<Widget> get pages => [
-    _buildDashboardPage(),
-    ChatListScreen(
-      tenantProfile: widget.tenantProfile,
-      propertyId: widget.tenantProfile['property_id']?.toString(),
-      propertyName: property['name']?.toString(),
-    ),
-    const TenantAnnouncementsPage(),
-    TenantNotificationsPage(tenantProfile: widget.tenantProfile),
-    TenantRentCollectionPage(tenantProfile: widget.tenantProfile),
-    SettingsPage(
-      isDarkMode: Theme.of(context).brightness == Brightness.dark,
-      onDarkModeChanged: (enabled) {
-        final state = context.findAncestorStateOfType<_ApartmentAppState>();
+  List<Widget> get pages {
+    if (_subscriptionRestricted) {
+      return [_tenantMessagesPage(), _tenantSettingsPage()];
+    }
+    return [
+      _buildDashboardPage(),
+      _tenantMessagesPage(),
+      const TenantAnnouncementsPage(),
+      TenantNotificationsPage(tenantProfile: widget.tenantProfile),
+      TenantRentCollectionPage(tenantProfile: widget.tenantProfile),
+      _tenantSettingsPage(),
+    ];
+  }
 
-        state?._setDarkMode(enabled);
-      },
-      showLogout: true,
-      tenantProfile: widget.tenantProfile,
-    ),
-  ];
+  List<NavigationDestination> get _navigationDestinations {
+    if (_subscriptionRestricted) {
+      return const [
+        NavigationDestination(
+          icon: Icon(Icons.chat_bubble_outline),
+          selectedIcon: Icon(Icons.chat_bubble),
+          label: 'Messages',
+        ),
+        NavigationDestination(
+          icon: Icon(Icons.settings_outlined),
+          selectedIcon: Icon(Icons.settings),
+          label: 'Settings',
+        ),
+      ];
+    }
+    return const [
+      NavigationDestination(icon: Icon(Icons.dashboard_outlined), selectedIcon: Icon(Icons.dashboard), label: 'Dashboard'),
+      NavigationDestination(icon: Icon(Icons.chat_bubble_outline), selectedIcon: Icon(Icons.chat_bubble), label: 'Messages'),
+      NavigationDestination(icon: Icon(Icons.campaign_outlined), selectedIcon: Icon(Icons.campaign), label: 'Announcements'),
+      NavigationDestination(icon: Icon(Icons.notifications_none), selectedIcon: Icon(Icons.notifications), label: 'Notifications'),
+      NavigationDestination(icon: Icon(Icons.payments_outlined), selectedIcon: Icon(Icons.payments), label: 'Payments'),
+      NavigationDestination(icon: Icon(Icons.settings_outlined), selectedIcon: Icon(Icons.settings), label: 'Settings'),
+    ];
+  }
 
   Widget _buildDashboardPage() {
     final tenantName = _value(tenant['full_name'], 'Tenant');
@@ -10096,27 +10164,7 @@ class _TenantDashboardPageState extends State<TenantDashboardPage> {
 
   @override
   Widget build(BuildContext context) {
-    final pages = [
-      _buildDashboardPage(),
-      ChatListScreen(
-        tenantProfile: widget.tenantProfile,
-        propertyId: widget.tenantProfile['property_id']?.toString(),
-        propertyName: property['name']?.toString(),
-      ),
-      const TenantAnnouncementsPage(),
-      TenantNotificationsPage(tenantProfile: widget.tenantProfile),
-      TenantRentCollectionPage(tenantProfile: widget.tenantProfile),
-      SettingsPage(
-        isDarkMode: Theme.of(context).brightness == Brightness.dark,
-        onDarkModeChanged: (enabled) {
-          final state = context.findAncestorStateOfType<_ApartmentAppState>();
-
-          state?._setDarkMode(enabled);
-        },
-        showLogout: true,
-        tenantProfile: widget.tenantProfile,
-      ),
-    ];
+    final visiblePages = pages;
 
     return PopScope<Object?>(
       canPop: false,
@@ -10145,38 +10193,7 @@ class _TenantDashboardPageState extends State<TenantDashboardPage> {
         child: NavigationBar(
           selectedIndex: currentIndex,
           onDestinationSelected: _selectPage,
-          destinations: const [
-            NavigationDestination(
-              icon: Icon(Icons.dashboard_outlined),
-              selectedIcon: Icon(Icons.dashboard),
-              label: 'Dashboard',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.chat_bubble_outline),
-              selectedIcon: Icon(Icons.chat_bubble),
-              label: 'Messages',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.campaign_outlined),
-              selectedIcon: Icon(Icons.campaign),
-              label: 'Announcements',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.notifications_none),
-              selectedIcon: Icon(Icons.notifications),
-              label: 'Notifications',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.payments_outlined),
-              selectedIcon: Icon(Icons.payments),
-              label: 'Payments',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.settings_outlined),
-              selectedIcon: Icon(Icons.settings),
-              label: 'Settings',
-            ),
-          ],
+          destinations: _navigationDestinations,
         ),
       ),
       ),
