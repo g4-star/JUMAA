@@ -1149,13 +1149,25 @@ begin
 
   if tg_op = 'DELETE' then
     v_property_id := nullif(to_jsonb(old)->>'property_id', '')::uuid;
+    if v_property_id is not null
+       and public.jumaa_property_subscription_is_suspended(v_property_id) then
+      raise exception 'This property is in subscription-restricted mode. Only Messages and Settings remain available.';
+    end if;
+    return old;
+  elsif tg_op = 'UPDATE' then
+    v_property_id := nullif(to_jsonb(new)->>'property_id', '')::uuid;
+    if public.jumaa_property_subscription_is_suspended(v_property_id)
+       or public.jumaa_property_subscription_is_suspended(
+         nullif(to_jsonb(old)->>'property_id', '')::uuid
+       ) then
+      raise exception 'This property is in subscription-restricted mode. Only Messages and Settings remain available.';
+    end if;
   else
     v_property_id := nullif(to_jsonb(new)->>'property_id', '')::uuid;
-  end if;
-
-  if v_property_id is not null
-     and public.jumaa_property_subscription_is_suspended(v_property_id) then
-    raise exception 'This property is in subscription-restricted mode. Only Messages and Settings remain available.';
+    if v_property_id is not null
+       and public.jumaa_property_subscription_is_suspended(v_property_id) then
+      raise exception 'This property is in subscription-restricted mode. Only Messages and Settings remain available.';
+    end if;
   end if;
 
   if tg_op = 'DELETE' then return old; end if;
@@ -1187,17 +1199,34 @@ begin
 
   if tg_op = 'DELETE' then
     v_owner := old.owner_id;
+    if exists (
+      select 1 from public.owner_subscriptions s
+      where s.owner_id = v_owner
+        and s.status = 'suspended'
+        and (s.temporary_access_until is null or s.temporary_access_until <= now())
+    ) then
+      raise exception 'This owner account is in subscription-restricted mode. Only Messages, Subscriptions and Settings remain available.';
+    end if;
+    return old;
+  elsif tg_op = 'UPDATE' then
+    if exists (
+      select 1 from public.owner_subscriptions s
+      where s.owner_id in (old.owner_id, new.owner_id)
+        and s.status = 'suspended'
+        and (s.temporary_access_until is null or s.temporary_access_until <= now())
+    ) then
+      raise exception 'This owner account is in subscription-restricted mode. Only Messages, Subscriptions and Settings remain available.';
+    end if;
   else
     v_owner := new.owner_id;
-  end if;
-
-  if exists (
-    select 1 from public.owner_subscriptions s
-    where s.owner_id = v_owner
-      and s.status = 'suspended'
-      and (s.temporary_access_until is null or s.temporary_access_until <= now())
-  ) then
-    raise exception 'This owner account is in subscription-restricted mode. Only Messages, Subscriptions and Settings remain available.';
+    if exists (
+      select 1 from public.owner_subscriptions s
+      where s.owner_id = v_owner
+        and s.status = 'suspended'
+        and (s.temporary_access_until is null or s.temporary_access_until <= now())
+    ) then
+      raise exception 'This owner account is in subscription-restricted mode. Only Messages, Subscriptions and Settings remain available.';
+    end if;
   end if;
 
   if tg_op = 'DELETE' then return old; end if;
