@@ -124,7 +124,9 @@ class _OwnerSubscriptionPageState extends State<OwnerSubscriptionPage> {
         throw Exception(data is Map ? data['error']?.toString() : 'Could not start payment.');
       }
       final checkout = Uri.tryParse(data['authorization_url']?.toString() ?? '');
-      if (checkout == null || checkout.scheme != 'https') {
+      if (checkout == null ||
+          checkout.scheme != 'https' ||
+          checkout.host != 'checkout.paystack.com') {
         throw Exception('The payment provider returned an invalid checkout URL.');
       }
       final opened = await launchUrl(checkout, mode: LaunchMode.externalApplication);
