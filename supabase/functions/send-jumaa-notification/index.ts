@@ -395,7 +395,7 @@ Deno.serve(async (req) => {
       };
 
       const notificationResponse = await fetch(
-        `${SUPABASE_URL}/rest/v1/owner_notifications?id=eq.${encodeURIComponent(ownerNotificationId)}&select=id,owner_id,title,message,notification_type`,
+        `${SUPABASE_URL}/rest/v1/owner_notifications?id=eq.${encodeURIComponent(ownerNotificationId)}&select=id,owner_id,title,message,notification_type,action_url`,
         { headers: supabaseHeaders },
       );
       if (!notificationResponse.ok) throw new Error("Could not load owner billing notification.");
@@ -477,6 +477,7 @@ Deno.serve(async (req) => {
           await sendFcmNotification(token.token, title, message, {
             type: String(notification.notification_type ?? "subscription"),
             owner_notification_id: String(notification.id),
+            pay_now_url: String(notification.action_url ?? ""),
           });
           pushResults.push({ token_id: token.id, success: true });
         } catch (error) {
@@ -491,7 +492,7 @@ Deno.serve(async (req) => {
           await sendBrevoEmail(
             profile.email,
             title,
-            `<div style="font-family:Arial,sans-serif;line-height:1.6"><h2>${title}</h2><p>Hello ${profile.full_name ?? "Property Owner"},</p><p>${message}</p><p>Open JUMAA to review your property subscription.</p></div>`,
+            `<div style="font-family:Arial,sans-serif;line-height:1.6"><h2>${escapeHtml(String(title))}</h2><p>Hello ${escapeHtml(String(profile.full_name ?? "Property Owner"))},</p><p>${escapeHtml(String(message))}</p>${notification.action_url ? `<p style="margin:24px 0"><a href="${escapeHtml(String(notification.action_url))}" style="background:#0B6B4B;color:#ffffff;padding:13px 22px;border-radius:8px;text-decoration:none;font-weight:bold">Pay Now</a></p>` : "<p>Open JUMAA to review your property subscription.</p>"}</div>`,
           );
           emailSent = true;
         } catch (error) {
@@ -795,7 +796,7 @@ Deno.serve(async (req) => {
 
       // Load the notification.
       const notificationResponse = await fetch(
-        `${SUPABASE_URL}/rest/v1/notifications?id=eq.${encodeURIComponent(notificationId)}&select=id,user_id,property_id,title,message,type,is_read,sender_type,sender_name`,
+        `${SUPABASE_URL}/rest/v1/notifications?id=eq.${encodeURIComponent(notificationId)}&select=id,user_id,property_id,title,message,type,is_read,sender_type,sender_name,action_route`,
         {
           headers: supabaseHeaders,
         },
@@ -946,6 +947,7 @@ Deno.serve(async (req) => {
             type: String(notification.type ?? "general"),
             notification_id: String(notification.id),
             property_id: String(notification.property_id ?? ""),
+            action_route: String(notification.action_route ?? ""),
           });
 
           pushResults.push({
