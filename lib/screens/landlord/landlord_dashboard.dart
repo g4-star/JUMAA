@@ -338,6 +338,9 @@ class _LandlordDashboardPageState extends State<LandlordDashboardPage> {
       'booking page included=${true}',
     );
 
+    final visibleIndices = _subscriptionRestricted
+        ? SubscriptionAccessPolicy.visiblePageIndices('landlord', restricted: true)
+        : List<int>.generate(8, (index) => index);
     final pages = [
       _buildDashboard(),
       LandlordBookingPage(landlord: widget.landlord),
@@ -372,12 +375,11 @@ class _LandlordDashboardPageState extends State<LandlordDashboardPage> {
       body: IndexedStack(index: _currentIndex, children: pages),
       bottomNavigationBar: NavigationBar(
         height: 64,
-        selectedIndex: _subscriptionRestricted
-            ? (_currentIndex == 4 ? 0 : 1)
-            : _currentIndex,
-        onDestinationSelected: (visibleIndex) => _openPage(
-          _subscriptionRestricted ? const [4, 7][visibleIndex] : visibleIndex,
-        ),
+        selectedIndex: visibleIndices.indexOf(_currentIndex) < 0
+            ? 0
+            : visibleIndices.indexOf(_currentIndex),
+        onDestinationSelected: (visibleIndex) =>
+            _openPage(visibleIndices[visibleIndex]),
         labelBehavior: NavigationDestinationLabelBehavior.onlyShowSelected,
         labelTextStyle: const WidgetStatePropertyAll(
           TextStyle(fontSize: 10, fontWeight: FontWeight.w500),
