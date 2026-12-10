@@ -595,7 +595,6 @@ begin
   end loop;
 end;
 $;
-
 create table if not exists public.owner_subscription_credit_adjustments (
   id uuid primary key default gen_random_uuid(),
   owner_id uuid not null references public.profiles(id) on delete restrict,
@@ -1321,5 +1320,4 @@ begin
   end if;
 end;
 $;
-
 commit;
