@@ -51,7 +51,7 @@ class DefaultFirebaseOptions {
 
   static const FirebaseOptions android = FirebaseOptions(
     apiKey: 'AIzaSyCEKQBGHyUDXnslr4A6THIo8-LmTUv02yQ',
-    appId: '1:512660562520:android:1ed641b71190a51e96202d',
+    appId: '1:512660562520:android:fd94f130ea7962a196202d',
     messagingSenderId: '512660562520',
     projectId: 'jumaa-app-2026',
     storageBucket: 'jumaa-app-2026.firebasestorage.app',
