@@ -45,7 +45,7 @@ After the private key is configured and the project has passed its tests:
 ```bash
 flutter build appbundle --release
 flutter build apk --release
-` ``
+```
 
 Verify the generated AAB/APK signatures with Android SDK Build Tools `apksigner` / `jarsigner` and confirm the application ID is `co.jumaa.app`. Test the signed build on a physical Android device before Play Console submission.
 
