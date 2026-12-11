@@ -1,9 +1,11 @@
-name: Supabase Notification Functions CI
+name: Supabase Edge Functions CI
 
 on:
   pull_request:
     paths:
       - 'supabase/functions/send-jumaa-notification/**'
+      - 'supabase/functions/send-email/**'
+      - 'supabase/functions/phone-login/**'
       - 'supabase/functions/delete-tenant-account/**'
       - 'supabase/functions/paystack-webhook/**'
       - 'supabase/functions/initialize-owner-subscription-payment/**'
@@ -27,7 +29,7 @@ on:
 
 jobs:
   deno-check:
-    name: Type-check notification Edge Functions
+    name: Type-check critical Edge Functions
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -42,6 +44,8 @@ jobs:
         run: |
           deno check \
             supabase/functions/send-jumaa-notification/index.ts \
+            supabase/functions/send-email/index.ts \
+            supabase/functions/phone-login/index.ts \
             supabase/functions/delete-tenant-account/index.ts \
             supabase/functions/paystack-webhook/index.ts \
             supabase/functions/initialize-owner-subscription-payment/index.ts \
