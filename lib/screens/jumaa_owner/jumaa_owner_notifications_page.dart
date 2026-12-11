@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'jumaa_owner_subscription_requests_page.dart';
 
 class JumaaOwnerNotificationsPage extends StatefulWidget {
   const JumaaOwnerNotificationsPage({super.key});
@@ -70,6 +71,16 @@ class _JumaaOwnerNotificationsPageState
   }
 
   Future<void> _openRequest(Map<String, dynamic> request) async {
+    if (request['request_type']?.toString() == 'subscription_extension') {
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => const JumaaOwnerSubscriptionRequestsPage(),
+        ),
+      );
+      await _loadRequests();
+      return;
+    }
+
     await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => _OwnerRequestDetailsPage(
@@ -97,6 +108,8 @@ class _JumaaOwnerNotificationsPageState
       case 'subscription':
       case 'subscription_postponement':
         return Icons.calendar_month_rounded;
+      case 'subscription_extension':
+        return Icons.lock_open_rounded;
       case 'free_trial':
         return Icons.card_giftcard_rounded;
       case 'suspension':

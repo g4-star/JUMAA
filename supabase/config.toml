@@ -1,5 +1,5 @@
 [functions.send-email]
-verify_jwt = false
+verify_jwt = true
 
 [functions.paystack-webhook]
 verify_jwt = false
@@ -14,3 +14,45 @@ entrypoint = "./functions/reset-jumaa-owner-password/index.ts"
 # Specifies static files to be bundled with the function. Supports glob patterns.
 # For example, if you want to serve static HTML pages in your function:
 # static_files = [ "./functions/reset-jumaa-owner-password/*.html" ]
+
+
+[functions.initialize-owner-subscription-payment]
+verify_jwt = true
+
+[functions.initialize-subscription-payment]
+verify_jwt = true
+
+[functions.send-jumaa-notification]
+# This endpoint validates a Vault-backed webhook secret or a real user JWT itself.
+# Supabase gateway JWT verification must stay off so the database webhook can reach it.
+verify_jwt = false
+
+[functions.subscription-reminders]
+verify_jwt = true
+
+[functions.phone-login]
+verify_jwt = false
+
+[functions.rent-payment-intent]
+verify_jwt = true
+
+[functions.rent-payment-reconcile]
+verify_jwt = true
+
+[functions.rent-payment-submit-reference]
+verify_jwt = true
+
+[functions.rent-collection-account-configure]
+verify_jwt = true
+
+[functions.rent-payment-reject]
+verify_jwt = true
+
+[functions.rent-charge-generate]
+verify_jwt = true
+
+[functions.create-tenant-account]
+verify_jwt = true
+
+[functions.create-landlord-account]
+verify_jwt = true

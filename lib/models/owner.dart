@@ -3,7 +3,6 @@ class Owner {
   String fullName;
   String email;
   String phone;
-  String password;
   String propertyName;
   String location;
   String units;
@@ -14,7 +13,6 @@ class Owner {
     required this.fullName,
     required this.email,
     required this.phone,
-    required this.password,
     required this.propertyName,
     required this.location,
     required this.units,

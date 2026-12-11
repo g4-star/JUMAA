@@ -2,6 +2,7 @@ import { corsHeaders } from "../_shared/cors.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL");
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+const SUPABASE_ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY");
 
 const FIREBASE_PROJECT_ID = Deno.env.get("FIREBASE_PROJECT_ID");
 const FIREBASE_CLIENT_EMAIL = Deno.env.get("FIREBASE_CLIENT_EMAIL");
@@ -148,6 +149,7 @@ async function sendFcmNotification(
           android: {
             priority: "high",
             notification: {
+              channel_id: "jumaa_alerts",
               sound: "default",
             },
           },
@@ -168,6 +170,94 @@ async function sendFcmNotification(
     console.error("FCM API error:", result);
     throw new Error(`FCM request failed with status ${response.status}`);
   }
+}
+
+async function authenticateCaller(
+  req: Request,
+  supabaseUrl: string,
+  serviceRoleKey: string,
+  anonKey: string | undefined,
+): Promise<{ id: string; role: string } | null> {
+  const authorization = req.headers.get("Authorization") ?? "";
+  if (!anonKey || !authorization.startsWith("Bearer ")) return null;
+
+  const authResponse = await fetch(`${supabaseUrl}/auth/v1/user`, {
+    headers: { apikey: anonKey, Authorization: authorization },
+  });
+  if (!authResponse.ok) return null;
+
+  const caller = await authResponse.json();
+  if (!caller?.id) return null;
+
+  const profileResponse = await fetch(
+    `${supabaseUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(caller.id)}&select=role`,
+    {
+      headers: {
+        apikey: serviceRoleKey,
+        Authorization: `Bearer ${serviceRoleKey}`,
+      },
+    },
+  );
+  if (!profileResponse.ok) return null;
+  const profiles = await profileResponse.json();
+
+  return {
+    id: String(caller.id),
+    role: String(profiles[0]?.role ?? "").trim().toLowerCase(),
+  };
+}
+
+function constantTimeEquals(left: string, right: string): boolean {
+  const leftBytes = new TextEncoder().encode(left);
+  const rightBytes = new TextEncoder().encode(right);
+  let difference = leftBytes.length ^ rightBytes.length;
+  const length = Math.max(leftBytes.length, rightBytes.length);
+
+  for (let i = 0; i < length; i++) {
+    difference |= (leftBytes[i] ?? 0) ^ (rightBytes[i] ?? 0);
+  }
+
+  return difference === 0;
+}
+
+async function isTrustedDatabaseWebhook(
+  req: Request,
+  supabaseUrl: string,
+  serviceRoleKey: string,
+): Promise<boolean> {
+  const suppliedSecret = req.headers.get("x-jumaa-notification-secret");
+  if (!suppliedSecret) return false;
+
+  const response = await fetch(
+    `${supabaseUrl}/rest/v1/rpc/get_jumaa_notification_webhook_secret`,
+    {
+      method: "POST",
+      headers: {
+        apikey: serviceRoleKey,
+        Authorization: `Bearer ${serviceRoleKey}`,
+        "Content-Type": "application/json",
+      },
+      body: "{}",
+    },
+  );
+
+  if (!response.ok) {
+    console.error("Could not verify the notification webhook secret.");
+    throw new Error("Notification webhook authentication is unavailable.");
+  }
+
+  const expectedSecret = await response.json();
+  return typeof expectedSecret === "string" &&
+    constantTimeEquals(suppliedSecret, expectedSecret);
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 const JUMAA_LOGO_URL =
@@ -276,6 +366,159 @@ Deno.serve(async (req) => {
     }
 
     const body = await req.json();
+    const trustedWebhook = await isTrustedDatabaseWebhook(
+      req,
+      SUPABASE_URL,
+      SUPABASE_SERVICE_ROLE_KEY,
+    );
+
+    if (
+      req.headers.has("x-jumaa-notification-secret") &&
+      !trustedWebhook
+    ) {
+      return new Response(
+        JSON.stringify({ success: false, error: "Invalid webhook authentication." }),
+        { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+      );
+    }
+
+    // ============================================================
+    // SUBSCRIPTION PAYMENT / RESCHEDULE NOTIFICATIONS
+    // The database row is created by a trusted billing Edge Function.
+    // ============================================================
+    const ownerNotificationId = body?.owner_notification_id;
+    if (ownerNotificationId) {
+      const supabaseHeaders = {
+        apikey: SUPABASE_SERVICE_ROLE_KEY,
+        Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
+        "Content-Type": "application/json",
+      };
+
+      const notificationResponse = await fetch(
+        `${SUPABASE_URL}/rest/v1/owner_notifications?id=eq.${encodeURIComponent(ownerNotificationId)}&select=id,owner_id,title,message,notification_type`,
+        { headers: supabaseHeaders },
+      );
+      if (!notificationResponse.ok) throw new Error("Could not load owner billing notification.");
+      const notificationRows = await notificationResponse.json();
+      if (!notificationRows.length) {
+        return new Response(
+          JSON.stringify({ success: false, error: "Owner billing notification not found." }),
+          { status: 404, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+        );
+      }
+      const notification = notificationRows[0];
+
+      // Direct user dispatch is limited to the notification owner or
+      // the platform owner. Trusted webhook calls are authenticated separately.
+      if (!trustedWebhook) {
+        const caller = await authenticateCaller(
+          req,
+          SUPABASE_URL,
+          SUPABASE_SERVICE_ROLE_KEY,
+          SUPABASE_ANON_KEY,
+        );
+        if (!caller) {
+          return new Response(
+            JSON.stringify({ success: false, error: "A valid user session is required." }),
+            { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+          );
+        }
+        if (caller.id !== notification.owner_id && caller.role !== "jumaa_owner") {
+          return new Response(
+            JSON.stringify({ success: false, error: "You cannot dispatch another owner's notification." }),
+            { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+          );
+        }
+      }
+
+      const eventResponse = await fetch(
+        `${SUPABASE_URL}/rest/v1/notification_events`,
+        {
+          method: "POST",
+          headers: {
+            ...supabaseHeaders,
+            Prefer: "return=representation,resolution=ignore-duplicates",
+          },
+          body: JSON.stringify({
+            event_type: "owner_billing_notification",
+            event_id: ownerNotificationId,
+          }),
+        },
+      );
+      if (!eventResponse.ok) throw new Error("Could not register billing notification event.");
+      const registered = await eventResponse.json();
+      if (!registered.length) {
+        return new Response(
+          JSON.stringify({ success: true, duplicate: true, owner_notification_id: ownerNotificationId }),
+          { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+        );
+      }
+
+      const [profileResponse, tokenResponse] = await Promise.all([
+        fetch(
+          `${SUPABASE_URL}/rest/v1/profiles?id=eq.${encodeURIComponent(notification.owner_id)}&select=id,full_name,email`,
+          { headers: supabaseHeaders },
+        ),
+        fetch(
+          `${SUPABASE_URL}/rest/v1/push_tokens?user_id=eq.${encodeURIComponent(notification.owner_id)}&select=id,token`,
+          { headers: supabaseHeaders },
+        ),
+      ]);
+      if (!profileResponse.ok || !tokenResponse.ok) throw new Error("Could not load billing notification recipients.");
+      const profiles = await profileResponse.json();
+      const tokens = await tokenResponse.json();
+      const profile = profiles[0];
+      const title = notification.title ?? "JUMAA Subscription Update";
+      const message = notification.message ?? "Your property subscription has been updated.";
+
+      const pushResults = [];
+      for (const token of tokens) {
+        try {
+          const notificationType = String(notification.notification_type ?? "subscription");
+          await sendFcmNotification(token.token, title, message, {
+            type: notificationType,
+            owner_notification_id: String(notification.id),
+            ...(notificationType.startsWith("subscription_")
+              ? { screen: "owner-subscription", action: "pay_now" }
+              : {}),
+          });
+          pushResults.push({ token_id: token.id, success: true });
+        } catch (error) {
+          console.error("Billing push delivery failed:", error);
+          pushResults.push({ token_id: token.id, success: false });
+        }
+      }
+
+      let emailSent = false;
+      if (profile?.email) {
+        try {
+          const notificationType = String(notification.notification_type ?? "subscription");
+          const actionButton = notificationType.startsWith("subscription_")
+            ? '<p style="margin:24px 0"><a href="jumaa://open/owner-subscription" style="display:inline-block;padding:13px 22px;background:#0B3D2E;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:700">Pay Now</a></p><p>Or open JUMAA and go to Subscriptions.</p>'
+            : '<p>Open JUMAA to review this update.</p>';
+          await sendBrevoEmail(
+            profile.email,
+            title,
+            `<div style="font-family:Arial,sans-serif;line-height:1.6"><h2>${title}</h2><p>Hello ${profile.full_name ?? "Property Owner"},</p><p>${message}</p>${actionButton}</div>`,
+          );
+          emailSent = true;
+        } catch (error) {
+          console.error("Billing email delivery failed:", error);
+        }
+      }
+
+      return new Response(
+        JSON.stringify({
+          success: true,
+          owner_notification_id: notification.id,
+          push_devices: tokens.length,
+          push_results: pushResults,
+          email_sent: emailSent,
+        }),
+        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+      );
+    }
+
 
     // Accept both direct calls and Supabase Database Webhook payloads.
     // ============================================================
@@ -289,6 +532,27 @@ Deno.serve(async (req) => {
       ownerRequestId &&
       (ownerRequestAction === "accepted" || ownerRequestAction === "rejected")
     ) {
+      if (!trustedWebhook) {
+        const caller = await authenticateCaller(
+          req,
+          SUPABASE_URL,
+          SUPABASE_SERVICE_ROLE_KEY,
+          SUPABASE_ANON_KEY,
+        );
+        if (!caller) {
+          return new Response(
+            JSON.stringify({ success: false, error: "A valid user session is required." }),
+            { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+          );
+        }
+        if (caller.role !== "jumaa_owner") {
+          return new Response(
+            JSON.stringify({ success: false, error: "Only the JUMAA platform owner can dispatch owner-request notifications." }),
+            { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+          );
+        }
+      }
+
       const supabaseHeaders = {
         apikey: SUPABASE_SERVICE_ROLE_KEY,
         Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
@@ -508,6 +772,13 @@ Deno.serve(async (req) => {
       body?.type === "notification" ||
       body?.notification_id
     ) {
+      if (!trustedWebhook) {
+        return new Response(
+          JSON.stringify({ success: false, error: "Only authenticated database notification webhooks may dispatch this event." }),
+          { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+        );
+      }
+
       if (!notificationId) {
         return new Response(
           JSON.stringify({
@@ -665,14 +936,32 @@ Deno.serve(async (req) => {
 
       const tokens = await tokenResponse.json();
 
+      const profileResponse = await fetch(
+        `${SUPABASE_URL}/rest/v1/profiles?id=eq.${encodeURIComponent(notification.user_id)}&select=id,full_name,email`,
+        { headers: supabaseHeaders },
+      );
+      if (!profileResponse.ok) {
+        throw new Error("Failed to load notification recipient profile.");
+      }
+      const recipientProfiles = await profileResponse.json();
+      const recipient = recipientProfiles[0];
+
       const pushResults = [];
 
       for (const tokenRecord of tokens) {
         try {
+          const notificationType = String(notification.type ?? "general");
+          const isSubscriptionSupportRequest =
+            notificationType === "subscription_assistance_request";
           await sendFcmNotification(tokenRecord.token, title, message, {
-            type: String(notification.type ?? "general"),
+            type: notificationType,
             notification_id: String(notification.id),
             property_id: String(notification.property_id ?? ""),
+            ...(isSubscriptionSupportRequest
+              ? { screen: "subscription-assistance-requests", action: "review_request" }
+              : notificationType.startsWith("subscription_")
+                ? { screen: "owner-subscription", action: "pay_now" }
+                : {}),
           });
 
           pushResults.push({
@@ -689,6 +978,36 @@ Deno.serve(async (req) => {
         }
       }
 
+      // Generic property notifications now use the same three delivery
+      // channels: in-app row, FCM push, and branded email.
+      let emailSent = false;
+      if (recipient?.email) {
+        try {
+          const safeName = escapeHtml(String(recipient.full_name ?? "JUMAA user"));
+          const safeTitle = escapeHtml(String(title));
+          const safeMessage = escapeHtml(String(message));
+          const notificationType = String(notification.type ?? "general");
+          const isSubscriptionSupportRequest =
+            notificationType === "subscription_assistance_request";
+          const actionUrl = isSubscriptionSupportRequest
+            ? "jumaa://open/subscription-assistance-requests"
+            : notificationType.startsWith("subscription_")
+              ? "jumaa://open/owner-subscription"
+              : null;
+          const actionButton = actionUrl
+            ? `<p style="margin:24px 0"><a href="${actionUrl}" style="display:inline-block;padding:13px 22px;background:#0B3D2E;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:700">${isSubscriptionSupportRequest ? "Review Request" : "Pay Now"}</a></p><p>Or open JUMAA and go to ${isSubscriptionSupportRequest ? "Owner Subscriptions" : "Subscriptions"}.</p>`
+            : "<p>Open JUMAA to view the full update and take any required action.</p>";
+          await sendBrevoEmail(
+            recipient.email,
+            String(title),
+            `<div style="font-family:Arial,sans-serif;line-height:1.65"><h2>${safeTitle}</h2><p>Hello <strong>${safeName}</strong>,</p><p>${safeMessage}</p>${actionButton}</div>`,
+          );
+          emailSent = true;
+        } catch (error) {
+          console.error("Generic notification email failed:", error);
+        }
+      }
+
       return new Response(
         JSON.stringify({
           success: true,
@@ -696,6 +1015,7 @@ Deno.serve(async (req) => {
           user_id: notification.user_id,
           push_devices: tokens.length,
           push_results: pushResults,
+          email_sent: emailSent,
         }),
         {
           status: 200,
@@ -726,6 +1046,13 @@ Deno.serve(async (req) => {
             "Content-Type": "application/json",
           },
         },
+      );
+    }
+
+    if (!trustedWebhook) {
+      return new Response(
+        JSON.stringify({ success: false, error: "Only authenticated server events may dispatch booking notifications." }),
+        { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } },
       );
     }
 

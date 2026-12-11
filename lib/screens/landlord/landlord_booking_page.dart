@@ -25,9 +25,6 @@ class _LandlordBookingPageState extends State<LandlordBookingPage> {
   void initState() {
     super.initState();
 
-    debugPrint('LANDLORD BOOKINGS PAGE: INIT STATE REACHED');
-    debugPrint('LANDLORD BOOKINGS PAGE: landlord=${widget.landlord.fullName}');
-
     _loadBookings();
   }
 
@@ -41,11 +38,6 @@ class _LandlordBookingPageState extends State<LandlordBookingPage> {
 
     try {
       final userId = _supabase.auth.currentUser?.id;
-
-      debugPrint('LANDLORD BOOKINGS DEBUG: auth userId=$userId');
-      debugPrint(
-        'LANDLORD BOOKINGS DEBUG: auth email=${_supabase.auth.currentUser?.email}',
-      );
 
       if (userId == null) {
         throw Exception('You must be logged in to view bookings.');
@@ -62,11 +54,6 @@ class _LandlordBookingPageState extends State<LandlordBookingPage> {
           .select('id, name')
           .eq('landlord_id', userId);
 
-      debugPrint(
-        'LANDLORD BOOKINGS DEBUG: properties count=${properties.length}',
-      );
-      debugPrint('LANDLORD BOOKINGS DEBUG: properties=$properties');
-
       if (properties.isEmpty) {
         if (!mounted) return;
 
@@ -81,8 +68,6 @@ class _LandlordBookingPageState extends State<LandlordBookingPage> {
       final propertyIds = properties
           .map((row) => row['id'].toString())
           .toList();
-
-      debugPrint('LANDLORD BOOKINGS DEBUG: propertyIds=$propertyIds');
 
       final response = await _supabase
           .from('booking_requests')
@@ -100,13 +85,6 @@ class _LandlordBookingPageState extends State<LandlordBookingPage> {
           ''')
           .inFilter('property_id', propertyIds)
           .order('created_at', ascending: false);
-
-      debugPrint(
-        'LANDLORD BOOKINGS DEBUG: booking_requests count=${response.length}',
-      );
-      debugPrint(
-        'LANDLORD BOOKINGS DEBUG: booking_requests response=$response',
-      );
 
       // Booking retention rule:
       // - Pending bookings remain visible until a decision is made.
@@ -143,10 +121,6 @@ class _LandlordBookingPageState extends State<LandlordBookingPage> {
         // Preserve any unexpected status rather than hiding it.
         return true;
       }).toList();
-
-      debugPrint(
-        'LANDLORD BOOKINGS DEBUG: visible bookings=${filteredBookings.length}',
-      );
 
       if (!mounted) return;
 
@@ -261,11 +235,6 @@ class _LandlordBookingPageState extends State<LandlordBookingPage> {
                 .select('id, property_id, unit_id, account_status')
                 .maybeSingle();
 
-            debugPrint(
-              'LANDLORD BOOKINGS: existing tenant assignment synced: '
-              '$updatedTenant',
-            );
-
             if (updatedTenant == null) {
               throw Exception(
                 'Tenant account exists, but the tenant could not be '
@@ -286,19 +255,9 @@ class _LandlordBookingPageState extends State<LandlordBookingPage> {
                   .eq('id', unitId)
                   .select('id, status');
 
-              debugPrint(
-                'LANDLORD BOOKINGS: occupancy sync result=$updatedUnits',
-              );
-
               if (updatedUnits.isEmpty) {
-                debugPrint(
-                  'LANDLORD BOOKINGS WARNING: unit $unitId was not updated.',
-                );
               }
             } else {
-              debugPrint(
-                'LANDLORD BOOKINGS WARNING: approved booking has empty unit_id.',
-              );
             }
 
             if (!mounted) return;
@@ -422,19 +381,9 @@ class _LandlordBookingPageState extends State<LandlordBookingPage> {
               .eq('id', unitId)
               .select('id, status');
 
-          debugPrint(
-            'LANDLORD BOOKINGS: occupancy sync result=$updatedUnits',
-          );
-
           if (updatedUnits.isEmpty) {
-            debugPrint(
-              'LANDLORD BOOKINGS WARNING: unit $unitId was not updated.',
-            );
           }
         } else {
-          debugPrint(
-            'LANDLORD BOOKINGS WARNING: approved booking has empty unit_id.',
-          );
         }
 
         // ----------------------------------------------------------

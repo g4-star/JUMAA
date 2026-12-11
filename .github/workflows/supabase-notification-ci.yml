@@ -1,0 +1,55 @@
+name: Supabase Edge Functions CI
+
+on:
+  pull_request:
+    paths:
+      - 'supabase/functions/send-jumaa-notification/**'
+      - 'supabase/functions/send-email/**'
+      - 'supabase/functions/phone-login/**'
+      - 'supabase/functions/delete-tenant-account/**'
+      - 'supabase/functions/paystack-webhook/**'
+      - 'supabase/functions/initialize-owner-subscription-payment/**'
+      - 'supabase/functions/initialize-subscription-payment/**'
+      - 'supabase/functions/subscription-reminders/**'
+      - 'supabase/functions/_shared/**'
+      - 'supabase/config.toml'
+  push:
+    branches:
+      - feature/property-based-subscription-billing
+      - feature/owner-account-subscription-lifecycle
+    paths:
+      - 'supabase/functions/send-jumaa-notification/**'
+      - 'supabase/functions/send-email/**'
+      - 'supabase/functions/phone-login/**'
+      - 'supabase/functions/delete-tenant-account/**'
+      - 'supabase/functions/paystack-webhook/**'
+      - 'supabase/functions/initialize-owner-subscription-payment/**'
+      - 'supabase/functions/initialize-subscription-payment/**'
+      - 'supabase/functions/subscription-reminders/**'
+      - 'supabase/functions/_shared/**'
+      - 'supabase/config.toml'
+
+jobs:
+  deno-check:
+    name: Type-check critical Edge Functions
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Type-check critical Edge Functions
+        run: |
+          deno check \
+            supabase/functions/send-jumaa-notification/index.ts \
+            supabase/functions/send-email/index.ts \
+            supabase/functions/phone-login/index.ts \
+            supabase/functions/delete-tenant-account/index.ts \
+            supabase/functions/paystack-webhook/index.ts \
+            supabase/functions/initialize-owner-subscription-payment/index.ts \
+            supabase/functions/initialize-subscription-payment/index.ts \
+            supabase/functions/subscription-reminders/index.ts

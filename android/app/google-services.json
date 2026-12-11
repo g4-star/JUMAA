@@ -7,6 +7,25 @@
   "client": [
     {
       "client_info": {
+        "mobilesdk_app_id": "1:512660562520:android:fd94f130ea7962a196202d",
+        "android_client_info": {
+          "package_name": "co.jumaa.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCEKQBGHyUDXnslr4A6THIo8-LmTUv02yQ"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
         "mobilesdk_app_id": "1:512660562520:android:1ed641b71190a51e96202d",
         "android_client_info": {
           "package_name": "com.example.apartment_app"

@@ -2,400 +2,235 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { corsHeaders } from "../_shared/cors.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
-const SUPABASE_SERVICE_ROLE_KEY =
-  Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+
+function json(data: Record<string, unknown>, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { ...corsHeaders, "Content-Type": "application/json" },
+  });
+}
 
 Deno.serve(async (req) => {
-  if (req.method === "OPTIONS") {
-    return new Response("ok", {
-      headers: corsHeaders,
-    });
-  }
+  if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
+  if (req.method !== "POST") return json({ success: false, error: "Method not allowed." }, 405);
 
   try {
     if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
       throw new Error("Supabase environment variables are not configured.");
     }
 
-    // ------------------------------------------------------------
-    // 1. Authenticate the caller.
-    // ------------------------------------------------------------
-
-    const authHeader = req.headers.get("Authorization");
-
-    if (!authHeader?.startsWith("Bearer ")) {
-      return new Response(
-        JSON.stringify({
-          success: false,
-          error: "Authentication is required.",
-        }),
-        {
-          status: 401,
-          headers: {
-            ...corsHeaders,
-            "Content-Type": "application/json",
-          },
-        },
-      );
+    const authorization = req.headers.get("Authorization") ?? "";
+    if (!authorization.startsWith("Bearer ")) {
+      return json({ success: false, error: "Authentication is required." }, 401);
     }
-
-    const jwt = authHeader.replace("Bearer ", "").trim();
-
-    const supabase = createClient(
-      SUPABASE_URL,
-      SUPABASE_SERVICE_ROLE_KEY,
-      {
-        global: {
-          headers: {
-            Authorization: `Bearer ${jwt}`,
-          },
-        },
-      },
-    );
-
-    const {
-      data: { user: caller },
-      error: callerError,
-    } = await supabase.auth.getUser(jwt);
-
-    if (callerError || !caller) {
-      return new Response(
-        JSON.stringify({
-          success: false,
-          error: "Invalid or expired authentication session.",
-        }),
-        {
-          status: 401,
-          headers: {
-            ...corsHeaders,
-            "Content-Type": "application/json",
-          },
-        },
-      );
+    const jwt = authorization.slice("Bearer ".length).trim();
+    const admin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
+    const { data: { user: caller }, error: authError } = await admin.auth.getUser(jwt);
+    if (authError || !caller) {
+      return json({ success: false, error: "Invalid or expired authentication session." }, 401);
     }
-
-    // ------------------------------------------------------------
-    // 2. Parse request.
-    // ------------------------------------------------------------
 
     const body = await req.json();
-
-    const tenantId = body?.tenant_id?.toString().trim() ?? "";
-
-    if (!tenantId) {
-      return new Response(
-        JSON.stringify({
-          success: false,
-          error: "tenant_id is required.",
-        }),
-        {
-          status: 400,
-          headers: {
-            ...corsHeaders,
-            "Content-Type": "application/json",
-          },
-        },
-      );
+    const requestId = typeof body?.request_id === "string" ? body.request_id.trim() : "";
+    if (!requestId) {
+      return json({ success: false, error: "request_id is required. Direct tenant deletion is disabled." }, 400);
     }
 
-    // ------------------------------------------------------------
-    // 3. Use service-role client for administrative operations.
-    // ------------------------------------------------------------
-
-    const admin = createClient(
-      SUPABASE_URL,
-      SUPABASE_SERVICE_ROLE_KEY,
-    );
-
-    // ------------------------------------------------------------
-    // 4. Find the tenant using the exact tenant ID.
-    // ------------------------------------------------------------
+    const { data: deletionRequest, error: requestError } = await admin
+      .from("tenant_account_deletion_requests")
+      .select("*")
+      .eq("id", requestId)
+      .maybeSingle();
+    if (requestError) throw requestError;
+    if (!deletionRequest) return json({ success: false, error: "Deletion request was not found." }, 404);
+    if (deletionRequest.status !== "approved" && deletionRequest.status !== "processing") {
+      return json({ success: false, error: "The tenant has not approved this deletion request." }, 403);
+    }
+    if (deletionRequest.tenant_auth_user_id !== caller.id) {
+      return json({ success: false, error: "Only the tenant who authenticated this request can complete deletion." }, 403);
+    }
 
     const { data: tenant, error: tenantError } = await admin
       .from("tenants")
-      .select(
-        "id, property_id, unit_id, auth_user_id, full_name, email",
-      )
-      .eq("id", tenantId)
+      .select("id, property_id, unit_id, auth_user_id, full_name, email, phone, account_status")
+      .eq("id", deletionRequest.tenant_id)
       .maybeSingle();
-
-    if (tenantError) {
-      throw new Error(
-        `Failed to find tenant: ${tenantError.message}`,
-      );
+    if (tenantError) throw tenantError;
+    if (!tenant || tenant.auth_user_id !== caller.id) {
+      return json({ success: false, error: "The tenant account no longer matches this request." }, 409);
     }
 
-    if (!tenant) {
-      return new Response(
-        JSON.stringify({
-          success: false,
-          error: "Tenant record was not found.",
-        }),
-        {
-          status: 404,
-          headers: {
-            ...corsHeaders,
-            "Content-Type": "application/json",
-          },
-        },
-      );
-    }
-
-    const propertyId = tenant.property_id?.toString() ?? "";
-    const unitId = tenant.unit_id?.toString() ?? "";
-    const authUserId = tenant.auth_user_id?.toString() ?? "";
-
-    // ------------------------------------------------------------
-    // 5. Verify caller is the landlord assigned to this property.
-    // ------------------------------------------------------------
-
-    const { data: property, error: propertyError } = await admin
+    const { data: property, error: propertyReadError } = await admin
       .from("properties")
-      .select("id, landlord_id")
-      .eq("id", propertyId)
+      .select("id, owner_id, name")
+      .eq("id", tenant.property_id)
       .maybeSingle();
-
-    if (propertyError) {
-      throw new Error(
-        `Failed to verify property ownership: ${propertyError.message}`,
-      );
+    if (propertyReadError) throw propertyReadError;
+    if (!property || !property.owner_id) {
+      return json({
+        success: false,
+        error: "The tenant's property does not have a valid property owner. Account removal was not completed.",
+      }, 409);
     }
 
-    if (!property) {
-      throw new Error("Tenant property was not found.");
-    }
+    const { data: profile, error: profileReadError } = await admin
+      .from("profiles")
+      .select("*")
+      .eq("id", caller.id)
+      .maybeSingle();
+    if (profileReadError) throw profileReadError;
 
-    let callerIsLandlord = false;
+    const { data: unit, error: unitReadError } = tenant.unit_id
+      ? await admin.from("units").select("id, status, unit_number").eq("id", tenant.unit_id).eq("property_id", tenant.property_id).maybeSingle()
+      : { data: null, error: null };
+    if (unitReadError) throw unitReadError;
 
-    if (property.landlord_id?.toString() === caller.id) {
-      callerIsLandlord = true;
-    }
+    const { error: processingError } = await admin
+      .from("tenant_account_deletion_requests")
+      .update({ status: "processing" })
+      .eq("id", requestId)
+      .eq("status", deletionRequest.status);
+    if (processingError) throw processingError;
 
-    if (!callerIsLandlord) {
-      const { data: landlord } = await admin
-        .from("landlords")
-        .select("id, auth_user_id")
-        .or(
-          `id.eq.${caller.id},auth_user_id.eq.${caller.id}`,
-        )
-        .maybeSingle();
+    let tenantUnlinked = false;
+    let profileRemoved = false;
+    let unitVacated = false;
+    let ownerNotificationId: string | null = null;
 
-      if (
-        landlord &&
-        (
-          landlord.id?.toString() === property.landlord_id?.toString() ||
-          landlord.auth_user_id?.toString() === caller.id
-        )
-      ) {
-        callerIsLandlord = true;
-      }
-    }
-
-    if (!callerIsLandlord) {
-      return new Response(
-        JSON.stringify({
-          success: false,
-          error:
-            "You are not authorized to delete tenants from this property.",
-        }),
-        {
-          status: 403,
-          headers: {
-            ...corsHeaders,
-            "Content-Type": "application/json",
-          },
-        },
-      );
-    }
-
-    // ------------------------------------------------------------
-    // 6. Prevent accidental deletion of caller.
-    // ------------------------------------------------------------
-
-    if (authUserId && authUserId === caller.id) {
-      throw new Error(
-        "You cannot delete the account currently in use.",
-      );
-    }
-
-    // ------------------------------------------------------------
-    // 7. Delete tenant's booking requests.
-    //
-    // booking_requests does not have tenant_id, so remove requests
-    // belonging to this tenant using the tenant's email.
-    // ------------------------------------------------------------
-
-    const tenantEmail =
-      tenant.email?.toString().trim().toLowerCase() ?? "";
-
-    if (tenantEmail) {
-      const { error: bookingDeleteError } = await admin
-        .from("booking_requests")
-        .delete()
-        .eq("property_id", propertyId)
-        .ilike("applicant_email", tenantEmail);
-
-      if (bookingDeleteError) {
-        console.warn(
-          "Booking request cleanup warning:",
-          bookingDeleteError.message,
-        );
-      }
-    }
-
-    // ------------------------------------------------------------
-    // 8. Clear the unit assignment.
-    //
-    // Your current schema links tenant -> unit through tenants.unit_id.
-    // Therefore we reset the unit status rather than relying on a
-    // nonexistent units.tenant_id column.
-    // ------------------------------------------------------------
-
-    if (unitId) {
-      const { error: unitError } = await admin
-        .from("units")
+    try {
+      // Keep tenant/property/financial/chat rows. Remove the login link and
+      // release the original Auth email for a later registration elsewhere.
+      const { data: updatedTenant, error: tenantUpdateError } = await admin
+        .from("tenants")
         .update({
-          status: "vacant",
+          auth_user_id: null,
+          account_status: "inactive",
+          email: `closed+tenant-${tenant.id}@deleted.jumaa.invalid`,
         })
-        .eq("id", unitId)
-        .eq("property_id", propertyId);
+        .eq("id", tenant.id)
+        .eq("auth_user_id", caller.id)
+        .select("id")
+        .maybeSingle();
+      if (tenantUpdateError) throw tenantUpdateError;
+      if (!updatedTenant) throw new Error("Tenant account changed while deletion was being processed.");
+      tenantUnlinked = true;
 
-      if (unitError) {
-        console.warn(
-          "Unit cleanup warning:",
-          unitError.message,
-        );
+      if (profile) {
+        const { error: profileDeleteError } = await admin
+          .from("profiles").delete().eq("id", caller.id);
+        if (profileDeleteError) throw profileDeleteError;
+        profileRemoved = true;
       }
-    }
 
-    // ------------------------------------------------------------
-    // 9. Delete tenant profile.
-    // ------------------------------------------------------------
-
-    if (authUserId) {
-      const { error: profileError } = await admin
-        .from("profiles")
-        .delete()
-        .eq("id", authUserId);
-
-      if (profileError) {
-        console.warn(
-          "Profile deletion warning:",
-          profileError.message,
-        );
-      }
-    }
-
-    // ------------------------------------------------------------
-    // 10. Delete tenant database record.
-    // ------------------------------------------------------------
-
-    const { error: tenantDeleteError } = await admin
-      .from("tenants")
-      .delete()
-      .eq("id", tenantId);
-
-    if (tenantDeleteError) {
-      throw new Error(
-        `Failed to delete tenant record: ${tenantDeleteError.message}`,
-      );
-    }
-
-    // ------------------------------------------------------------
-    // 11. Delete Supabase Auth account.
-    //
-    // conversation_participants.profile_id,
-    // messages.sender_id and messages.receiver_id all reference
-    // auth.users with ON DELETE CASCADE.
-    //
-    // Therefore deleting this Auth user removes their messaging
-    // participant/message records automatically.
-    // ------------------------------------------------------------
-
-    if (authUserId) {
-      const { error: authDeleteError } =
-        await admin.auth.admin.deleteUser(authUserId);
-
-      if (authDeleteError) {
-        throw new Error(
-          `Tenant database record was deleted, but Auth account deletion failed: ${authDeleteError.message}`,
-        );
-      }
-    }
-
-    // ------------------------------------------------------------
-    // 12. Clean up conversations that no longer have participants.
-    //
-    // We deliberately do NOT delete conversations that still contain
-    // another participant.
-    // ------------------------------------------------------------
-
-    const { data: conversations } = await admin
-      .from("conversations")
-      .select("id");
-
-    if (Array.isArray(conversations)) {
-      for (const conversation of conversations) {
-        const conversationId = conversation.id?.toString();
-
-        if (!conversationId) continue;
-
-        const { count } = await admin
-          .from("conversation_participants")
-          .select("id", {
-            count: "exact",
-            head: true,
-          })
-          .eq("conversation_id", conversationId);
-
+      if (unit?.id) {
+        const { count, error: otherTenantError } = await admin
+          .from("tenants")
+          .select("id", { count: "exact", head: true })
+          .eq("unit_id", unit.id)
+          .eq("account_status", "active");
+        if (otherTenantError) throw otherTenantError;
         if ((count ?? 0) === 0) {
-          await admin
-            .from("conversations")
-            .delete()
-            .eq("id", conversationId);
+          const { error: unitUpdateError } = await admin
+            .from("units").update({ status: "vacant" }).eq("id", unit.id);
+          if (unitUpdateError) throw unitUpdateError;
+          unitVacated = true;
         }
       }
+
+      const tenantName = tenant.full_name?.trim() || "A tenant";
+      const propertyName = property.name?.trim() || "your property";
+      const unitLabel = unit?.unit_number
+        ? `Unit ${unit.unit_number}`
+        : "an unassigned unit";
+
+      // This notification is addressed only to the actual property owner.
+      // Its non-general type prevents the property-announcement fan-out
+      // trigger from copying it to landlords or other tenants. A null
+      // property_id also keeps the owner deletion alert independent of the
+      // property's operational-notification suspension guard.
+      const { data: ownerNotification, error: notificationError } = await admin
+        .from("notifications")
+        .insert({
+          user_id: property.owner_id,
+          title: "Tenant removed from your property",
+          message: `${tenantName} (${unitLabel}) has been removed from ${propertyName}. Their login access has been disabled. Historical financial records have been retained.`,
+          type: "tenant_deleted",
+          is_read: false,
+          property_id: null,
+          sender_type: "system",
+          sender_name: "JUMAA",
+        })
+        .select("id")
+        .single();
+      if (notificationError) throw notificationError;
+      ownerNotificationId = ownerNotification.id;
+
+      const releasedEmail = `closed+${caller.id}@deleted.jumaa.invalid`;
+      const { error: authUpdateError } = await admin.auth.admin.updateUserById(caller.id, {
+        email: releasedEmail,
+        email_confirm: false,
+        ban_duration: "876000h",
+        user_metadata: {
+          account_closed: true,
+          account_closed_at: new Date().toISOString(),
+        },
+      });
+      if (authUpdateError) throw authUpdateError;
+    } catch (error) {
+      // If the final Auth operation fails, compensate for the notification
+      // insert as well as restoring the tenant's database access.
+      if (ownerNotificationId) {
+        await admin.from("notifications").delete().eq("id", ownerNotificationId);
+      }
+      // Restore database access if the Auth account could not be disabled.
+      if (unitVacated && unit?.id && unit.status) {
+        await admin.from("units").update({ status: unit.status }).eq("id", unit.id);
+      }
+      if (profileRemoved && profile) {
+        await admin.from("profiles").upsert(profile, { onConflict: "id" });
+      }
+      if (tenantUnlinked) {
+        await admin.from("tenants")
+          .update({
+            auth_user_id: caller.id,
+            account_status: tenant.account_status ?? "active",
+            email: tenant.email,
+          })
+          .eq("id", tenant.id);
+      }
+      await admin.from("tenant_account_deletion_requests")
+        .update({ status: "approved" }).eq("id", requestId);
+      throw error;
     }
 
-    // ------------------------------------------------------------
-    // 13. Return success.
-    // ------------------------------------------------------------
+    const { error: completedError } = await admin
+      .from("tenant_account_deletion_requests")
+      .update({ status: "completed", completed_at: new Date().toISOString() })
+      .eq("id", requestId);
+    if (completedError) {
+      // The account has already been disabled. Keep the processing state for
+      // administrative reconciliation rather than pretending the deletion failed.
+      console.error("Tenant deletion completion status update failed:", completedError.message);
+    }
 
-    return new Response(
-      JSON.stringify({
-        success: true,
-        message:
-          "Tenant, tenant profile, Auth account, booking requests, unit assignment and tenant messaging access were permanently removed.",
-        tenant_id: tenantId,
-        auth_user_id: authUserId || null,
-        property_id: propertyId,
-        unit_id: unitId || null,
-      }),
-      {
-        status: 200,
-        headers: {
-          ...corsHeaders,
-          "Content-Type": "application/json",
-        },
-      },
-    );
+    return json({
+      success: true,
+      message: "Tenant login access has been removed. Historical database records remain retained, and the original email address is available for a future registration.",
+      tenant_id: tenant.id,
+      property_id: tenant.property_id,
+      unit_id: tenant.unit_id ?? null,
+      owner_notification_id: ownerNotificationId,
+      owner_notified: ownerNotificationId !== null,
+      email_released: true,
+      history_retained: true,
+      request_status: completedError ? "processing" : "completed",
+    });
   } catch (error) {
     console.error("delete-tenant-account error:", error);
-
-    return new Response(
-      JSON.stringify({
-        success: false,
-        error: error instanceof Error
-          ? error.message
-          : "Failed to delete tenant account.",
-      }),
-      {
-        status: 500,
-        headers: {
-          ...corsHeaders,
-          "Content-Type": "application/json",
-        },
-      },
-    );
+    return json({
+      success: false,
+      error: error instanceof Error ? error.message : "Tenant account deletion failed.",
+    }, 500);
   }
 });

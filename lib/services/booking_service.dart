@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'email_service.dart';
@@ -14,11 +13,6 @@ class BookingService {
     required String phone,
     String message = '',
   }) async {
-    debugPrint('BOOKING DEBUG 1: createBooking() started');
-    debugPrint('BOOKING DEBUG propertyId=$propertyId');
-    debugPrint('BOOKING DEBUG unitId=$unitId');
-    debugPrint('BOOKING DEBUG name=$fullName');
-    debugPrint('BOOKING DEBUG email=$email');
 
     final applicantName = fullName.trim();
     final applicantEmail = email.trim().toLowerCase();
@@ -45,10 +39,6 @@ class BookingService {
       throw Exception('Unit information is missing.');
     }
 
-    debugPrint(
-      'BOOKING DEBUG 2: inserting into booking_requests...',
-    );
-
     final response = await _supabase.rpc(
       'create_booking_request',
       params: {
@@ -67,19 +57,10 @@ class BookingService {
 
     final booking = Map<String, dynamic>.from(response);
 
-    debugPrint(
-      'BOOKING DEBUG 3: booking request inserted successfully',
-    );
-
-    debugPrint(
-      'BOOKING DEBUG booking_request_id=${booking['id']}',
-    );
-
     // Get the property name for the confirmation email.
     String propertyName = 'the property';
 
     try {
-      debugPrint('BOOKING DEBUG 4: loading property name...');
 
       final propertyResponse = await _supabase
           .from('properties')
@@ -96,16 +77,8 @@ class BookingService {
         }
       }
 
-      debugPrint(
-        'BOOKING DEBUG 5: property name=$propertyName',
-      );
-    } catch (e) {
-      debugPrint(
-        'BOOKING DEBUG property lookup failed: $e',
-      );
-
-      // The booking already exists, so don't fail the booking
-      // merely because the property-name lookup failed.
+    } catch (_) {
+      // The booking already exists, so a property lookup failure is non-fatal.
     }
 
     // Send confirmation email to the applicant.
@@ -114,9 +87,6 @@ class BookingService {
     // The booking has already been successfully stored.
     // Therefore an email failure must NOT delete or invalidate
     // the booking request.
-    debugPrint(
-      'BOOKING DEBUG 6: sending confirmation email...',
-    );
 
     try {
       await EmailService.sendBookingReceived(
@@ -125,17 +95,8 @@ class BookingService {
         propertyName: propertyName,
       );
 
-      debugPrint(
-        'BOOKING DEBUG 7: confirmation email completed',
-      );
-    } catch (e) {
-      debugPrint(
-        'BOOKING DEBUG email failed: $e',
-      );
-
-      debugPrint(
-        'BOOKING DEBUG booking request was already created successfully',
-      );
+    } catch (_) {
+      // The booking is saved; an email failure must not invalidate it.
     }
 
     return booking;

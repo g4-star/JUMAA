@@ -4,12 +4,19 @@ import 'dart:convert';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'screens/owner/contact_jumaa_owner_page.dart';
+import 'screens/owner/owner_subscription_page.dart';
+import 'screens/jumaa_owner/jumaa_owner_subscription_requests_page.dart';
+import 'utils/subscription_access_policy.dart';
+import 'widgets/unit_rent_entry_dialog.dart';
 
 import 'package:firebase_core/firebase_core.dart';
 
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
+import 'package:printing/printing.dart';
 
 import 'services/jumaa_connectivity_service.dart';
 
@@ -28,15 +35,51 @@ import 'models/landlord.dart';
 import 'models/tenant.dart';
 import 'screens/admin/admin_dashboard.dart';
 import 'screens/landlord/landlord_dashboard.dart';
+import 'screens/tenant/tenant_rent_collection_page.dart';
+import 'screens/chat/chat_screen.dart';
 import 'screens/jumaa_owner/jumaa_owner_dashboard.dart';
+import 'screens/jumaa_owner/owner_rent_collection_page.dart';
 import 'services/booking_service.dart';
 import 'services/notification_service.dart';
+import 'services/account_theme_preferences.dart';
+import 'utils/tenant_account_status.dart';
 import 'services/jumaa_permission_service.dart';
 import 'screens/jumaa_permissions_page.dart';
 import 'firebase_options.dart';
 
 // ============================================================
-// JUMAA EMAIL SERVICE
+// Sign in with either the account email or its registered phone number.
+// Phone lookup and password verification happen inside the phone-login Edge Function.
+Future<void> _signInWithEmailOrPhone(String identifier, String password) async {
+  final supabase = OpenNestStore.supabase;
+  final value = identifier.trim();
+
+  if (value.contains('@')) {
+    await supabase.auth.signInWithPassword(
+      email: value.toLowerCase(),
+      password: password,
+    );
+    return;
+  }
+
+  final result = await supabase.functions.invoke(
+    'phone-login',
+    body: {'phone': value, 'password': password},
+  );
+
+  final data = result.data;
+  if (data is! Map || data['refresh_token'] is! String) {
+    throw const AuthException('Invalid phone number or password.');
+  }
+
+  await supabase.auth.setSession(data['refresh_token'].toString());
+}
+
+bool _isValidKenyanMobileNumber(String value) {
+  final digits = value.replaceAll(RegExp(r'\D'), '');
+  return RegExp(r'^(?:254[17]\d{8}|0[17]\d{8}|[17]\d{8})$').hasMatch(digits);
+}
+
 // ============================================================
 
 class JumaaEmailService {
@@ -190,7 +233,13 @@ Future<void> _initializeFirebaseMessaging() async {
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+  // Push notifications are optional; a Firebase configuration problem must
+  // never prevent customers from opening JUMAA or accessing their accounts.
+  try {
+    await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+  } catch (e) {
+    debugPrint('Firebase initialization failed; push notifications unavailable: $e');
+  }
 
   await Supabase.initialize(
     url: 'https://pdezijwjfqyulkkuhoun.supabase.co',
@@ -234,36 +283,105 @@ class ApartmentApp extends StatefulWidget {
 
 class _ApartmentAppState extends State<ApartmentApp> {
   ThemeMode _themeMode = ThemeMode.light;
+  String? _themeUserId;
+  int _themeLoadGeneration = 0;
+
+  final AccountThemePreferences _themePreferences =
+      const AccountThemePreferences();
 
   StreamSubscription<AuthState>? _authSubscription;
-
-  String _themePreferenceKey(String userId) {
-    return 'jumaa_dark_mode_$userId';
-  }
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+  StreamSubscription<Map<String, dynamic>>? _notificationTapSubscription;
 
   @override
   void initState() {
     super.initState();
 
-    _authSubscription = Supabase.instance.client.auth.onAuthStateChange
-        .listen((_) {
-      _loadThemeMode();
+    final client = Supabase.instance.client;
+    _themeUserId = client.auth.currentUser?.id;
+
+    _authSubscription = client.auth.onAuthStateChange.listen((_) {
+      final nextUserId = client.auth.currentUser?.id;
+      if (nextUserId == _themeUserId) return;
+
+      // Never carry the previous account's appearance into a new session.
+      _themeUserId = nextUserId;
+      _themeLoadGeneration++;
+      if (mounted) {
+        setState(() {
+          _themeMode = ThemeMode.light;
+        });
+      }
+      _loadThemeMode(nextUserId);
     });
 
-    _loadThemeMode();
+    _loadThemeMode(_themeUserId);
+
+    _notificationTapSubscription =
+        NotificationService.instance.notificationTapStream.listen(
+      _handleNotificationTap,
+    );
+    final pendingTap =
+        NotificationService.instance.takePendingNotificationTap();
+    if (pendingTap != null) {
+      unawaited(_handleNotificationTap(pendingTap));
+    }
   }
 
-  Future<void> _loadThemeMode() async {
-    final client = Supabase.instance.client;
-    final userId = client.auth.currentUser?.id;
+  Future<void> _handleNotificationTap(Map<String, dynamic> data) async {
+    final screen = data['screen']?.toString();
+    if (screen != 'owner-subscription' &&
+        screen != 'subscription-assistance-requests') {
+      return;
+    }
 
-    final prefs = await SharedPreferences.getInstance();
+    final user = Supabase.instance.client.auth.currentUser;
+    if (user == null) return;
+    try {
+      final profile = await Supabase.instance.client
+          .from('profiles')
+          .select('role')
+          .eq('id', user.id)
+          .maybeSingle();
+      final role = profile?['role']?.toString().toLowerCase();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final navigator = _navigatorKey.currentState;
+        if (navigator == null) return;
+        if (screen == 'owner-subscription' && role == 'owner') {
+          navigator.push(
+            MaterialPageRoute(
+              builder: (_) => const OwnerSubscriptionPage(),
+            ),
+          );
+        } else if (screen == 'subscription-assistance-requests' &&
+            role == 'jumaa_owner') {
+          navigator.push(
+            MaterialPageRoute(
+              builder: (_) => const JumaaOwnerSubscriptionRequestsPage(),
+            ),
+          );
+        }
+      });
+    } catch (error) {
+      debugPrint('NOTIFICATION ROUTE: $error');
+    }
+  }
 
-    final enabled = userId == null
-        ? false
-        : prefs.getBool(_themePreferenceKey(userId)) ?? false;
+  Future<void> _loadThemeMode(String? userId) async {
+    final generation = ++_themeLoadGeneration;
+    var enabled = false;
+    try {
+      enabled = userId == null
+          ? false
+          : await _themePreferences.load(userId);
+    } catch (error) {
+      debugPrint('DARK MODE: Could not load account preference: $error');
+    }
 
-    if (!mounted || client.auth.currentUser?.id != userId) {
+    if (!mounted ||
+        generation != _themeLoadGeneration ||
+        _themeUserId != userId ||
+        Supabase.instance.client.auth.currentUser?.id != userId) {
       return;
     }
 
@@ -276,35 +394,45 @@ class _ApartmentAppState extends State<ApartmentApp> {
     final client = Supabase.instance.client;
     final userId = client.auth.currentUser?.id;
 
-    if (userId == null) return;
-
-    final prefs = await SharedPreferences.getInstance();
-
-    await prefs.setBool(
-      _themePreferenceKey(userId),
-      enabled,
-    );
-
-    if (!mounted || client.auth.currentUser?.id != userId) {
+    if (userId == null || !mounted || client.auth.currentUser?.id != userId) {
       return;
     }
 
+    // Apply immediately so the switch never waits for disk I/O.
+    _themeUserId = userId;
+    _themeLoadGeneration++;
     setState(() {
       _themeMode = enabled ? ThemeMode.dark : ThemeMode.light;
     });
+
+    try {
+      // The preference key includes this authenticated user's ID. A setting
+      // changed by one owner cannot overwrite another owner's preference.
+      await _themePreferences.save(userId, enabled);
+    } catch (error) {
+      debugPrint('DARK MODE: Could not persist account preference: $error');
+    }
   }
 
   @override
   void dispose() {
     _authSubscription?.cancel();
+    _notificationTapSubscription?.cancel();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      navigatorKey: _navigatorKey,
       debugShowCheckedModeBanner: false,
       title: 'JUMAA',
+      routes: {
+        '/welcome': (_) => const JUMAAWelcomePage(),
+        '/owner-subscription': (_) => const OwnerSubscriptionPage(),
+        '/subscription-assistance-requests': (_) =>
+            const JumaaOwnerSubscriptionRequestsPage(),
+      },
       themeMode: _themeMode,
       theme: ThemeData(
         useMaterial3: true,
@@ -481,6 +609,7 @@ class _OpenNestAuthGateState extends State<OpenNestAuthGate> {
   String? _restoredRole;
 
   Map<String, dynamic>? _tenantProfile;
+  Landlord? _landlordProfile;
 
   @override
   void initState() {
@@ -501,6 +630,14 @@ class _OpenNestAuthGateState extends State<OpenNestAuthGate> {
 
   Future<void> _checkLogin() async {
     try {
+      // Clear plaintext landlord passwords saved by older app versions.
+      final legacyPrefs = await SharedPreferences.getInstance();
+      final legacyLandlordCount =
+          legacyPrefs.getInt('landlord_count') ?? 0;
+      for (var i = 0; i < legacyLandlordCount; i++) {
+        await legacyPrefs.remove('landlord_${i}_password');
+      }
+
       // ----------------------------------------------------------
       // CHECK FIRST-LAUNCH PERMISSIONS BEFORE AUTHENTICATION
       // ----------------------------------------------------------
@@ -538,38 +675,30 @@ class _OpenNestAuthGateState extends State<OpenNestAuthGate> {
       // ----------------------------------------------------------
       // DETERMINE ACCOUNT ROLE
       // ----------------------------------------------------------
-      String? role = user.userMetadata?['role']
-          ?.toString()
-          .toLowerCase()
-          .trim();
+      // The database profile is the authority for role and account status.
+      // Auth user metadata is user-editable and must never grant a role.
+      final profile = await OpenNestStore.supabase
+          .from('profiles')
+          .select('role,account_status,suspension_reason')
+          .eq('id', user.id)
+          .maybeSingle();
 
-      String accountStatus = 'active';
-      String suspensionReason = '';
-
-      try {
-        final profile = await OpenNestStore.supabase
-            .from('profiles')
-            .select('role,account_status,suspension_reason')
-            .eq('id', user.id)
-            .maybeSingle();
-
-        if (profile != null) {
-          final profileRole = profile['role']?.toString().toLowerCase().trim();
-
-          if (profileRole != null && profileRole.isNotEmpty) {
-            role = profileRole;
-          }
-
-          accountStatus =
-              profile['account_status']?.toString().toLowerCase().trim() ??
-              'active';
-
-          suspensionReason =
-              profile['suspension_reason']?.toString().trim() ?? '';
+      final role = profile?['role']?.toString().toLowerCase().trim();
+      if (role == null || role.isEmpty) {
+        await OpenNestStore.supabase.auth.signOut();
+        if (mounted) {
+          setState(() {
+            _loggedIn = false;
+            _loading = false;
+          });
         }
-      } catch (e) {
-        // Profile loading failure is handled by the default account state.
+        return;
       }
+
+      final accountStatus =
+          profile?['account_status']?.toString().toLowerCase().trim() ?? 'active';
+      final suspensionReason =
+          profile?['suspension_reason']?.toString().trim() ?? '';
 
       // ----------------------------------------------------------
       // BLOCK SUSPENDED ACCOUNTS WITH EXISTING SESSIONS.
@@ -635,6 +764,7 @@ class _OpenNestAuthGateState extends State<OpenNestAuthGate> {
         final landlord = await OpenNestStore.loadLandlordProfile();
 
         if (landlord != null && mounted) {
+          _landlordProfile = landlord;
           await _preparePermissionPage();
 
           if (!mounted) return;
@@ -669,7 +799,7 @@ class _OpenNestAuthGateState extends State<OpenNestAuthGate> {
       // ----------------------------------------------------------
       // VALIDATE PROPERTY OWNER SESSION
       // ----------------------------------------------------------
-      if (role == 'owner' || role == null || role.isEmpty) {
+      if (role == 'owner') {
         await OpenNestStore.loadOwners();
 
         if (mounted) {
@@ -684,6 +814,22 @@ class _OpenNestAuthGateState extends State<OpenNestAuthGate> {
 
           return;
         }
+      }
+
+      // ----------------------------------------------------------
+      // VALIDATE PUBLIC MARKETPLACE SESSION
+      // ----------------------------------------------------------
+      if (role == 'user' || role == 'public' || role == 'customer') {
+        await _preparePermissionPage();
+
+        if (!mounted) return;
+
+        setState(() {
+          _loggedIn = true;
+          _loading = false;
+        });
+
+        return;
       }
 
       // ----------------------------------------------------------
@@ -704,6 +850,8 @@ class _OpenNestAuthGateState extends State<OpenNestAuthGate> {
         });
       }
     } catch (e) {
+      debugPrint('AUTH RESTORE: could not validate the saved session: $e');
+      await OpenNestStore.supabase.auth.signOut();
       if (mounted) {
         setState(() {
           _loggedIn = false;
@@ -743,7 +891,43 @@ class _OpenNestAuthGateState extends State<OpenNestAuthGate> {
       // Supabase keeps the authentication session alive until
       // the user explicitly signs out.
       if (_tenantProfile != null) {
+        if (_tenantProfile!['must_reset_password'] == true) {
+          return TenantResetPasswordPage(tenantProfile: _tenantProfile!);
+        }
         return TenantDashboardPage(tenantProfile: _tenantProfile!);
+      }
+
+      // Landlord accounts created by an owner must complete their
+      // first-login password change before any dashboard is accessible.
+      if (_landlordProfile != null) {
+        if (_landlordProfile!.mustResetPassword) {
+          return LandlordResetPasswordPage(landlord: _landlordProfile!);
+        }
+        return LandlordDashboardPage(
+          landlord: _landlordProfile!,
+          isDarkMode: Theme.of(context).brightness == Brightness.dark,
+          onDarkModeChanged: (enabled) {
+            final state = context.findAncestorStateOfType<_ApartmentAppState>();
+            state?._setDarkMode(enabled);
+          },
+          onLogout: () async {
+            await OpenNestStore.supabase.auth.signOut();
+            if (!mounted) return;
+            setState(() {
+              _loggedIn = false;
+              _landlordProfile = null;
+              _tenantProfile = null;
+              _restoredRole = null;
+            });
+          },
+        );
+      }
+
+      // Restore authenticated marketplace users to property discovery.
+      if (_restoredRole == 'user' ||
+          _restoredRole == 'public' ||
+          _restoredRole == 'customer') {
+        return const PublicUserPage();
       }
 
       // Restore the JUMAA platform owner directly to the
@@ -788,7 +972,10 @@ class _DashboardPageState extends State<DashboardPage> {
   bool _loadingDashboardData = false;
   bool _checkingAccountStatus = true;
   bool _isSuspended = false;
+  bool _isSubscriptionRestricted = false;
   String _suspensionReason = '';
+  final GlobalKey<_TenantsPageState> _tenantsPageKey =
+      GlobalKey<_TenantsPageState>();
 
   static const String _suspendedMessage =
       'This account is suspended and currently unavailable. '
@@ -798,7 +985,26 @@ class _DashboardPageState extends State<DashboardPage> {
   void initState() {
     super.initState();
     _checkAccountStatus();
+    _checkSubscriptionAccess();
     _reloadDashboardData();
+  }
+
+  Future<void> _checkSubscriptionAccess() async {
+    try {
+      final access = await OpenNestStore.supabase.rpc(
+        'get_jumaa_account_access_state',
+      );
+      final restricted = access is Map && access['is_restricted'] == true;
+      if (!mounted) return;
+      setState(() {
+        _isSubscriptionRestricted = restricted;
+        if (restricted && !const [4, 6, 7].contains(currentIndex)) {
+          currentIndex = 6;
+        }
+      });
+    } catch (error) {
+      debugPrint('OWNER SUBSCRIPTION ACCESS CHECK ERROR: $error');
+    }
   }
 
   Future<void> _checkAccountStatus() async {
@@ -899,10 +1105,10 @@ class _DashboardPageState extends State<DashboardPage> {
     ),
     const OwnerApartmentManagementPage(),
     const LandlordsPage(),
-    const TenantsPage(),
+    TenantsPage(key: _tenantsPageKey),
     const ChatListScreen(),
     const OwnerPaymentsPage(),
-    const _SubscriptionsPlaceholderPage(),
+    const OwnerSubscriptionPage(),
     SettingsPage(
       isDarkMode: widget.isDarkMode,
       onDarkModeChanged: widget.onDarkModeChanged,
@@ -910,12 +1116,43 @@ class _DashboardPageState extends State<DashboardPage> {
     ),
   ];
 
-  void _selectPage(int index) {
+  Future<void> _selectPage(int index) async {
     if (!mounted) return;
 
+    try {
+      final access = await OpenNestStore.supabase.rpc(
+        'get_jumaa_account_access_state',
+      );
+      final restricted = access is Map && access['is_restricted'] == true;
+      if (mounted && _isSubscriptionRestricted != restricted) {
+        setState(() {
+          _isSubscriptionRestricted = restricted;
+          if (restricted && !const [4, 6, 7].contains(currentIndex)) {
+            currentIndex = 6;
+          }
+        });
+      }
+      if (restricted && !const [4, 6, 7].contains(index)) {
+        index = 6;
+      }
+    } catch (error) {
+      debugPrint('OWNER SUBSCRIPTION ACCESS REFRESH ERROR: $error');
+      if (_isSubscriptionRestricted && !const [4, 6, 7].contains(index)) {
+        index = 6;
+      }
+    }
+
+    if (!mounted) return;
     setState(() {
       currentIndex = index;
     });
+
+    if (index == 3) {
+      final tenantsState = _tenantsPageKey.currentState;
+      if (tenantsState != null) {
+        unawaited(tenantsState._loadTenants());
+      }
+    }
   }
 
   @override
@@ -958,63 +1195,120 @@ class _DashboardPageState extends State<DashboardPage> {
       );
     }
 
-    return Scaffold(
+    return PopScope<Object?>(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) return;
+        if (_isSubscriptionRestricted) {
+          if (currentIndex != 6) {
+            _selectPage(6);
+          } else {
+            ScaffoldMessenger.of(context)
+              ..hideCurrentSnackBar()
+              ..showSnackBar(
+                const SnackBar(content: Text('Your subscription page is available while your account is restricted.')),
+              );
+          }
+        } else if (currentIndex != 0) {
+          _selectPage(0);
+        } else {
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(
+              const SnackBar(content: Text('You are already on your JUMAA home dashboard.')),
+            );
+        }
+      },
+      child: Scaffold(
       body: IndexedStack(index: currentIndex, children: pages),
       bottomNavigationBar: NavigationBarTheme(
         data: const NavigationBarThemeData(
-          height: 42,
+          height: 64,
           labelTextStyle: WidgetStatePropertyAll(
-            TextStyle(fontSize: 6, height: 0.8),
+            TextStyle(fontSize: 10, height: 1.0),
           ),
-          iconTheme: WidgetStatePropertyAll(IconThemeData(size: 11)),
+          iconTheme: WidgetStatePropertyAll(IconThemeData(size: 20)),
         ),
         child: NavigationBar(
-          height: 42,
-          selectedIndex: currentIndex,
-          onDestinationSelected: _selectPage,
-          destinations: const [
+          height: 64,
+          labelBehavior: NavigationDestinationLabelBehavior.onlyShowSelected,
+          selectedIndex: _isSubscriptionRestricted
+              ? SubscriptionAccessPolicy.visiblePageIndices(
+                  'owner',
+                  restricted: true,
+                ).indexOf(currentIndex)
+              : currentIndex,
+          onDestinationSelected: (visibleIndex) {
+            final visible = _isSubscriptionRestricted
+                ? SubscriptionAccessPolicy.visiblePageIndices(
+                    'owner',
+                    restricted: true,
+                  )
+                : List<int>.generate(pages.length, (index) => index);
+            _selectPage(visible[visibleIndex]);
+          },
+          destinations: _isSubscriptionRestricted
+              ? const [
+                  NavigationDestination(
+                    icon: Icon(Icons.chat_bubble_outline, size: 20),
+                    selectedIcon: Icon(Icons.chat_bubble, size: 20),
+                    label: 'Messages',
+                  ),
+                  NavigationDestination(
+                    icon: Icon(Icons.workspace_premium_outlined, size: 20),
+                    selectedIcon: Icon(Icons.workspace_premium, size: 20),
+                    label: 'Subscriptions',
+                  ),
+                  NavigationDestination(
+                    icon: Icon(Icons.settings_outlined, size: 20),
+                    selectedIcon: Icon(Icons.settings, size: 20),
+                    label: 'Settings',
+                  ),
+                ]
+              : const [
             NavigationDestination(
-              icon: Icon(Icons.dashboard_outlined, size: 11),
-              selectedIcon: Icon(Icons.dashboard, size: 11),
+              icon: Icon(Icons.dashboard_outlined, size: 20),
+              selectedIcon: Icon(Icons.dashboard, size: 20),
               label: 'Dashboard',
             ),
             NavigationDestination(
-              icon: Icon(Icons.apartment_outlined, size: 11),
-              selectedIcon: Icon(Icons.apartment, size: 11),
+              icon: Icon(Icons.apartment_outlined, size: 20),
+              selectedIcon: Icon(Icons.apartment, size: 20),
               label: 'Apartments',
             ),
             NavigationDestination(
-              icon: Icon(Icons.badge_outlined, size: 11),
-              selectedIcon: Icon(Icons.badge, size: 11),
+              icon: Icon(Icons.badge_outlined, size: 20),
+              selectedIcon: Icon(Icons.badge, size: 20),
               label: 'Landlords',
             ),
             NavigationDestination(
-              icon: Icon(Icons.people_outline, size: 11),
-              selectedIcon: Icon(Icons.people, size: 11),
+              icon: Icon(Icons.people_outline, size: 20),
+              selectedIcon: Icon(Icons.people, size: 20),
               label: 'Tenants',
             ),
             NavigationDestination(
-              icon: Icon(Icons.chat_bubble_outline, size: 11),
-              selectedIcon: Icon(Icons.chat_bubble, size: 11),
+              icon: Icon(Icons.chat_bubble_outline, size: 20),
+              selectedIcon: Icon(Icons.chat_bubble, size: 20),
               label: 'Messages',
             ),
             NavigationDestination(
-              icon: Icon(Icons.payments_outlined, size: 11),
-              selectedIcon: Icon(Icons.payments, size: 11),
+              icon: Icon(Icons.payments_outlined, size: 20),
+              selectedIcon: Icon(Icons.payments, size: 20),
               label: 'Payments',
             ),
             NavigationDestination(
-              icon: Icon(Icons.workspace_premium_outlined, size: 11),
-              selectedIcon: Icon(Icons.workspace_premium, size: 11),
+              icon: Icon(Icons.workspace_premium_outlined, size: 20),
+              selectedIcon: Icon(Icons.workspace_premium, size: 20),
               label: 'Subscriptions',
             ),
             NavigationDestination(
-              icon: Icon(Icons.settings_outlined, size: 11),
-              selectedIcon: Icon(Icons.settings, size: 11),
+              icon: Icon(Icons.settings_outlined, size: 20),
+              selectedIcon: Icon(Icons.settings, size: 20),
               label: 'Settings',
             ),
           ],
         ),
+      ),
       ),
     );
   }
@@ -1034,6 +1328,8 @@ class _SubscriptionsPlaceholderPageState
   bool _paying = false;
 
   Property? _property;
+  List<Property> _properties = [];
+  String? _selectedPropertyId;
   Map<String, dynamic>? _subscription;
   List<Map<String, dynamic>> _payments = [];
   String? _error;
@@ -1044,7 +1340,7 @@ class _SubscriptionsPlaceholderPageState
     _loadSubscription();
   }
 
-  Future<void> _loadSubscription() async {
+  Future<void> _loadSubscription({String? propertyId}) async {
     if (!mounted) return;
 
     setState(() {
@@ -1059,46 +1355,64 @@ class _SubscriptionsPlaceholderPageState
         throw Exception('You are not signed in.');
       }
 
-      Property? property;
+      var properties = OpenNestStore.ownerProperties
+          .where((candidate) => candidate.ownerId == user.id)
+          .toList();
 
-      for (final candidate in OpenNestStore.ownerProperties) {
-        if (candidate.ownerId == user.id) {
+      if (properties.isEmpty) {
+        await OpenNestStore.loadOwnerPropertiesFromSupabase();
+        properties = OpenNestStore.ownerProperties
+            .where((candidate) => candidate.ownerId == user.id)
+            .toList();
+      }
+
+      if (properties.isEmpty) {
+        throw Exception('No property was found for your owner account.');
+      }
+
+      final requestedPropertyId = propertyId ?? _selectedPropertyId;
+      Property? property;
+      for (final candidate in properties) {
+        if (candidate.id == requestedPropertyId) {
           property = candidate;
           break;
         }
       }
+      final selectedProperty = property ?? properties.first;
 
-      if (property == null) {
-        await OpenNestStore.loadOwnerPropertiesFromSupabase();
-
-        for (final candidate in OpenNestStore.ownerProperties) {
-          if (candidate.ownerId == user.id) {
-            property = candidate;
-            break;
-          }
-        }
-      }
-
-      if (property == null) {
-        throw Exception('No property was found for your owner account.');
-      }
-
-      final response = await OpenNestStore.supabase
+      var response = await OpenNestStore.supabase
           .from('subscriptions')
           .select()
           .eq('owner_id', user.id)
-          .eq('property_id', property.id)
+          .eq('property_id', selectedProperty.id)
           .maybeSingle();
 
       if (response == null) {
-        throw Exception('No subscription exists for ${property.name}.');
+        throw Exception('No subscription exists for ${selectedProperty.name}.');
+      }
+
+      // Apply complete months already funded by verified property credit
+      // before displaying the amount due or offering another checkout.
+      await OpenNestStore.supabase.rpc(
+        'apply_jumaa_subscription_credit',
+        params: {'p_subscription_id': response['id']},
+      );
+      response = await OpenNestStore.supabase
+          .from('subscriptions')
+          .select()
+          .eq('owner_id', user.id)
+          .eq('property_id', selectedProperty.id)
+          .maybeSingle();
+
+      if (response == null) {
+        throw Exception('The subscription could not be reloaded.');
       }
 
       final paymentResponse = await OpenNestStore.supabase
           .from('subscription_payments')
           .select()
           .eq('owner_id', user.id)
-          .eq('property_id', property.id)
+          .eq('property_id', selectedProperty.id)
           .order('created_at', ascending: false)
           .limit(20);
 
@@ -1109,8 +1423,10 @@ class _SubscriptionsPlaceholderPageState
       if (!mounted) return;
 
       setState(() {
+        _properties = properties;
+        _selectedPropertyId = property!.id;
         _property = property;
-        _subscription = Map<String, dynamic>.from(response);
+        _subscription = Map<String, dynamic>.from(response!);
         _payments = payments;
         _loading = false;
       });
@@ -1146,6 +1462,34 @@ class _SubscriptionsPlaceholderPageState
 
     return double.tryParse(value?.toString() ?? '') ?? 0;
   }
+
+  double get _creditAmount {
+    final value = _subscription?['available_credit_amount'];
+    return double.tryParse(value?.toString() ?? '') ?? 0;
+  }
+
+  double get _legacyCreditAmount {
+    final legacy = double.tryParse(_subscription?['legacy_credit_amount']?.toString() ?? '') ?? 0;
+    final reviewed = double.tryParse(_subscription?['legacy_credit_reviewed_amount']?.toString() ?? '') ?? 0;
+    return (legacy - reviewed).clamp(0, double.infinity).toDouble();
+  }
+
+  double get _scheduledAmountDue {
+    return (_monthlyAmount - _creditAmount).clamp(0, double.infinity).toDouble();
+  }
+
+  bool get _isPaymentDue {
+    final nextDue = DateTime.tryParse(
+      (_subscription?['grace_until'] ?? _subscription?['next_payment_at'] ?? _subscription?['trial_ends_at'])?.toString() ?? '',
+    );
+    if (nextDue == null) return true;
+    final today = DateTime.now();
+    final dueDay = DateTime(nextDue.toLocal().year, nextDue.toLocal().month, nextDue.toLocal().day);
+    final todayDay = DateTime(today.year, today.month, today.day);
+    return !dueDay.isAfter(todayDay);
+  }
+
+  double get _amountDue => _isPaymentDue ? _scheduledAmountDue : 0;
 
   String get _status {
     return (_subscription?['status']?.toString() ?? 'unknown').toUpperCase();
@@ -1215,6 +1559,16 @@ class _SubscriptionsPlaceholderPageState
       return;
     }
 
+    if (!_isPaymentDue) {
+      _showMessage('Your next subscription payment is not due yet.');
+      return;
+    }
+
+    if (_scheduledAmountDue <= 0) {
+      _showMessage('Your available property credit covers the next billing period.');
+      return;
+    }
+
     final email = user.email?.trim();
 
     if (email == null || email.isEmpty) {
@@ -1235,7 +1589,7 @@ class _SubscriptionsPlaceholderPageState
         body: {
           'owner_id': user.id,
           'property_id': property.id,
-          'amount': _monthlyAmount,
+          'amount': _scheduledAmountDue,
           'email': email,
         },
       );
@@ -1392,6 +1746,29 @@ class _SubscriptionsPlaceholderPageState
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.all(16),
         children: [
+          if (_properties.length > 1)
+            Card(
+              elevation: 0,
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: DropdownButtonFormField<String>(
+                  initialValue: _selectedPropertyId,
+                  decoration: const InputDecoration(
+                    labelText: 'Choose property subscription',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: _properties.map((item) => DropdownMenuItem<String>(
+                    value: item.id,
+                    child: Text(item.name, overflow: TextOverflow.ellipsis),
+                  )).toList(),
+                  onChanged: _loading ? null : (value) {
+                    if (value != null && value != _selectedPropertyId) {
+                      _loadSubscription(propertyId: value);
+                    }
+                  },
+                ),
+              ),
+            ),
           Card(
             elevation: 0,
             child: Padding(
@@ -1483,6 +1860,33 @@ class _SubscriptionsPlaceholderPageState
 
                   const SizedBox(height: 12),
 
+                  _infoRow('Available credit', 'KES ${_creditAmount.toStringAsFixed(2)}'),
+
+                  if (_legacyCreditAmount > 0) ...[
+                    const SizedBox(height: 12),
+                    _infoRow('Legacy credit awaiting review', 'KES ${_legacyCreditAmount.toStringAsFixed(2)}'),
+                  ],
+
+                  const SizedBox(height: 12),
+
+                  _infoRow('Amount due now', 'KES ${_amountDue.toStringAsFixed(2)}'),
+
+                  if (!_isPaymentDue) ...[
+                    const SizedBox(height: 12),
+                    _infoRow('Next scheduled amount', 'KES ${_scheduledAmountDue.toStringAsFixed(2)}'),
+                  ],
+
+                  const SizedBox(height: 12),
+
+                  _infoRow('Next payment date', _formatDate(subscription['grace_until'] ?? subscription['next_payment_at'])),
+
+                  if (subscription['grace_until'] != null) ...[
+                    const SizedBox(height: 12),
+                    _infoRow('Approved grace until', _formatDate(subscription['grace_until'])),
+                  ],
+
+                  const SizedBox(height: 12),
+
                   _infoRow(
                     'Trial ends',
                     _formatDate(subscription['trial_ends_at']),
@@ -1521,7 +1925,7 @@ class _SubscriptionsPlaceholderPageState
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    'Pay your JUMAA subscription securely through Paystack.',
+                    'Your property credit is applied first. Pay the remaining amount securely through Paystack.',
                     style: TextStyle(color: Colors.grey.shade600),
                   ),
                   const SizedBox(height: 18),
@@ -1546,7 +1950,7 @@ class _SubscriptionsPlaceholderPageState
                           ),
                         ),
                         Text(
-                          'KES ${_monthlyAmount.toStringAsFixed(0)}',
+                          'KES ${_amountDue.toStringAsFixed(2)}',
                           style: const TextStyle(
                             fontSize: 18,
                             fontWeight: FontWeight.bold,
@@ -1561,7 +1965,7 @@ class _SubscriptionsPlaceholderPageState
                   SizedBox(
                     width: double.infinity,
                     child: FilledButton.icon(
-                      onPressed: _paying || _monthlyAmount <= 0
+                      onPressed: _paying || _amountDue <= 0
                           ? null
                           : _payWithPaystack,
                       icon: _paying
@@ -1574,6 +1978,10 @@ class _SubscriptionsPlaceholderPageState
                       label: Text(
                         _paying
                             ? 'OPENING PAYSTACK...'
+                            : !_isPaymentDue
+                            ? 'PAYMENT NOT DUE YET'
+                            : _scheduledAmountDue <= 0
+                            ? 'CREDIT COVERS NEXT PERIOD'
                             : _status == 'ACTIVE'
                             ? 'RENEW WITH PAYSTACK'
                             : 'PAY WITH PAYSTACK',
@@ -1607,7 +2015,7 @@ class _SubscriptionsPlaceholderPageState
             ),
           ),
 
-          if (_payments.isNotEmpty) ...[
+          if (_payments.any((item) => _isSuccessfulPayment(item))) ...[
             const SizedBox(height: 16),
             _buildLatestReceipt(context),
           ],
@@ -1616,7 +2024,14 @@ class _SubscriptionsPlaceholderPageState
     );
   }
 
+  bool _isSuccessfulPayment(Map<String, dynamic> payment) {
+    final status = payment['status']?.toString().toLowerCase();
+    return status == 'success' || status == 'successful';
+  }
+
   String _receiptNumber(Map<String, dynamic> payment) {
+    final stored = payment['receipt_number']?.toString();
+    if (stored != null && stored.trim().isNotEmpty) return stored;
     final reference = payment['reference']?.toString() ?? '';
     final clean = reference.replaceAll(RegExp(r'[^A-Za-z0-9]'), '');
 
@@ -1662,7 +2077,11 @@ class _SubscriptionsPlaceholderPageState
   }
 
   Widget _buildLatestReceipt(BuildContext context) {
-    final payment = _payments.first;
+    final payment = _payments.firstWhere(
+      (item) => _isSuccessfulPayment(item),
+      orElse: () => <String, dynamic>{},
+    );
+    if (payment.isEmpty) return const SizedBox.shrink();
 
     return Card(
       elevation: 0,
@@ -1963,10 +2382,104 @@ class _SubscriptionsPlaceholderPageState
     );
   }
 
+  Future<void> _downloadReceipt(Map<String, dynamic> payment) async {
+    if (!_isSuccessfulPayment(payment)) {
+      _showMessage('Only verified successful payments have downloadable receipts.', isError: true);
+      return;
+    }
+
+    final document = pw.Document();
+    final receipt = _receiptNumber(payment);
+    final paidAt = _formatDateTime(payment['paid_at'] ?? payment['created_at']);
+    final periodStart = payment['period_start']?.toString() ?? '—';
+    final periodEnd = payment['period_end']?.toString() ?? '—';
+
+    document.addPage(
+      pw.Page(
+        pageFormat: PdfPageFormat.a4,
+        margin: const pw.EdgeInsets.all(36),
+        build: (context) => pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.start,
+          children: [
+            pw.Center(
+              child: pw.Column(
+                children: [
+                  pw.Text('JUMAA', style: pw.TextStyle(fontSize: 26, fontWeight: pw.FontWeight.bold)),
+                  pw.SizedBox(height: 4),
+                  pw.Text('PROPERTY SUBSCRIPTION RECEIPT', style: const pw.TextStyle(fontSize: 11)),
+                  pw.SizedBox(height: 8),
+                  pw.Text('PAID', style: pw.TextStyle(fontSize: 12, fontWeight: pw.FontWeight.bold)),
+                ],
+              ),
+            ),
+            pw.SizedBox(height: 28),
+            pw.Divider(),
+            pw.SizedBox(height: 14),
+            _pdfReceiptRow('Receipt number', receipt),
+            _pdfReceiptRow('Property', _property?.name ?? '—'),
+            _pdfReceiptRow('Owner email', OpenNestStore.supabase.auth.currentUser?.email ?? '—'),
+            _pdfReceiptRow('Payment date', paidAt),
+            _pdfReceiptRow('Payment method', (payment['payment_method']?.toString() ?? 'Paystack').toUpperCase()),
+            _pdfReceiptRow('Transaction reference', payment['reference']?.toString() ?? '—'),
+            _pdfReceiptRow('Units', payment['units_count']?.toString() ?? _unitCount.toString()),
+            _pdfReceiptRow('Monthly rate', 'KES ${(double.tryParse(payment['monthly_rate']?.toString() ?? '') ?? _monthlyAmount).toStringAsFixed(2)}'),
+            _pdfReceiptRow('Amount applied to subscription', 'KES ${(double.tryParse(payment['amount_applied']?.toString() ?? '') ?? _paymentAmount(payment)).toStringAsFixed(2)}'),
+            _pdfReceiptRow('Credit generated', 'KES ${(double.tryParse(payment['credit_generated']?.toString() ?? '') ?? 0).toStringAsFixed(2)}'),
+            _pdfReceiptRow('Subscription period', '$periodStart to $periodEnd'),
+            pw.SizedBox(height: 18),
+            pw.Container(
+              width: double.infinity,
+              padding: const pw.EdgeInsets.all(16),
+              decoration: pw.BoxDecoration(
+                border: pw.Border.all(color: PdfColors.grey400),
+                borderRadius: pw.BorderRadius.circular(8),
+              ),
+              child: pw.Column(
+                children: [
+                  pw.Text('TOTAL PAID', style: const pw.TextStyle(fontSize: 10)),
+                  pw.SizedBox(height: 5),
+                  pw.Text('KES ${_paymentAmount(payment).toStringAsFixed(2)}', style: pw.TextStyle(fontSize: 22, fontWeight: pw.FontWeight.bold)),
+                ],
+              ),
+            ),
+            pw.Spacer(),
+            pw.Divider(),
+            pw.Center(
+              child: pw.Text('This receipt confirms a verified JUMAA subscription payment.', style: const pw.TextStyle(fontSize: 9)),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    await Printing.sharePdf(
+      bytes: await document.save(),
+      filename: '$receipt.pdf',
+    );
+  }
+
+  pw.Widget _pdfReceiptRow(String label, String value) {
+    return pw.Padding(
+      padding: const pw.EdgeInsets.symmetric(vertical: 6),
+      child: pw.Row(
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
+        children: [
+          pw.Expanded(child: pw.Text(label, style: const pw.TextStyle(fontSize: 10))),
+          pw.SizedBox(width: 12),
+          pw.Expanded(
+            child: pw.Text(value, textAlign: pw.TextAlign.right, style: pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
+  }
+
   void _showReceipt(Map<String, dynamic> payment) {
     final amount = _paymentAmount(payment);
     final months = _paymentMonths(payment);
-    final status = payment['status']?.toString().toUpperCase() ?? '—';
+    final status = _isSuccessfulPayment(payment)
+        ? 'SUCCESS'
+        : (payment['status']?.toString().toUpperCase() ?? '—');
 
     showDialog(
       context: context,
@@ -2151,7 +2664,7 @@ class _SubscriptionsPlaceholderPageState
                         Expanded(
                           child: _periodBox(
                             'ENDS',
-                            _formatDate(_subscription?['subscription_ends_at']),
+                            _formatDate(payment['period_end'] ?? _subscription?['subscription_ends_at']),
                           ),
                         ),
                       ],
@@ -2177,6 +2690,20 @@ class _SubscriptionsPlaceholderPageState
 
                     const SizedBox(height: 18),
 
+                    if (status == 'SUCCESS') ...[
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          onPressed: () async {
+                            Navigator.of(dialogContext).pop();
+                            await _downloadReceipt(payment);
+                          },
+                          icon: const Icon(Icons.download),
+                          label: const Text('DOWNLOAD PDF RECEIPT'),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                    ],
                     SizedBox(
                       width: double.infinity,
                       child: FilledButton.icon(
@@ -3756,12 +4283,19 @@ class _OwnerUnitsManagementPageState extends State<OwnerUnitsManagementPage> {
                     final number = numberController.text.trim();
                     final type = typeController.text.trim();
                     final rent = rentController.text.trim();
+                    final monthlyRent = double.tryParse(
+                      rent.replaceAll(',', ''),
+                    );
 
-                    if (number.isEmpty || type.isEmpty || rent.isEmpty) {
+                    if (number.isEmpty ||
+                        type.isEmpty ||
+                        monthlyRent == null ||
+                        !monthlyRent.isFinite ||
+                        monthlyRent <= 0) {
                       ScaffoldMessenger.of(context).showSnackBar(
                         const SnackBar(
                           content: Text(
-                            'Please fill in unit number, type and rent.',
+                            'Enter a unit number, type and monthly rent greater than zero.',
                           ),
                         ),
                       );
@@ -3776,11 +4310,13 @@ class _OwnerUnitsManagementPageState extends State<OwnerUnitsManagementPage> {
                         'property_id': widget.property.id,
                         'unit_number': number,
                         'unit_type': type,
-                        'monthly_rent': double.tryParse(rent) ?? 0,
+                        'monthly_rent': monthlyRent,
+                        'rent': monthlyRent,
                         'status': selectedStatus.toLowerCase(),
                         'description': '',
                       });
 
+                      await OpenNestStore.loadOwnerPropertiesFromSupabase();
                       if (!mounted) return;
 
                       navigator.pop(true);
@@ -3854,7 +4390,7 @@ class _OwnerUnitsManagementPageState extends State<OwnerUnitsManagementPage> {
           .eq('property_id', unit.propertyId)
           .eq('unit_number', unit.number);
 
-      await OpenNestStore.loadUnitsFromSupabase();
+      await OpenNestStore.loadOwnerPropertiesFromSupabase();
 
       if (!mounted) return;
 
@@ -4113,19 +4649,17 @@ class _OwnerEditUnitPageState extends State<OwnerEditUnitPage> {
   late final TextEditingController numberController;
   late final TextEditingController typeController;
   late final TextEditingController rentController;
-  late final TextEditingController tenantController;
-
   late String selectedStatus;
+  bool _saving = false;
 
   @override
   void initState() {
     super.initState();
-
     numberController = TextEditingController(text: widget.unit.number);
     typeController = TextEditingController(text: widget.unit.type);
-    rentController = TextEditingController(text: widget.unit.rent);
-    tenantController = TextEditingController(text: widget.unit.tenant);
-
+    rentController = TextEditingController(
+      text: widget.unit.rent.replaceAll('KSh ', '').replaceAll(',', ''),
+    );
     selectedStatus = widget.unit.status;
   }
 
@@ -4134,25 +4668,69 @@ class _OwnerEditUnitPageState extends State<OwnerEditUnitPage> {
     numberController.dispose();
     typeController.dispose();
     rentController.dispose();
-    tenantController.dispose();
     super.dispose();
   }
 
-  void saveUnit() {
-    widget.unit.number = numberController.text.trim();
-    widget.unit.type = typeController.text.trim();
-    widget.unit.rent = rentController.text.trim();
-    widget.unit.tenant = tenantController.text.trim();
-    widget.unit.status = selectedStatus;
-
-    Navigator.pop(context);
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Unit updated successfully.'),
-        behavior: SnackBarBehavior.floating,
-      ),
+  Future<void> saveUnit() async {
+    final number = numberController.text.trim();
+    final type = typeController.text.trim();
+    final monthlyRent = double.tryParse(
+      rentController.text.trim().replaceAll(',', ''),
     );
+
+    if (number.isEmpty || type.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Enter the unit number and type.')),
+      );
+      return;
+    }
+    if (monthlyRent == null ||
+        !monthlyRent.isFinite ||
+        monthlyRent <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Enter a monthly rent greater than zero.')),
+      );
+      return;
+    }
+
+    setState(() => _saving = true);
+    try {
+      final values = {
+        'unit_number': number,
+        'unit_type': type,
+        'monthly_rent': monthlyRent,
+        'rent': monthlyRent,
+        'status': selectedStatus.toLowerCase(),
+      };
+
+      if (widget.unit.id.isNotEmpty) {
+        await OpenNestStore.supabase
+            .from('units')
+            .update(values)
+            .eq('id', widget.unit.id);
+      } else {
+        await OpenNestStore.supabase
+            .from('units')
+            .update(values)
+            .eq('property_id', widget.unit.propertyId)
+            .eq('unit_number', widget.unit.number);
+      }
+
+      widget.unit.number = number;
+      widget.unit.type = type;
+      widget.unit.rent = monthlyRent.toString();
+      widget.unit.status = selectedStatus;
+
+      await OpenNestStore.loadOwnerPropertiesFromSupabase();
+      if (!mounted) return;
+      Navigator.pop(context, true);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _saving = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not update unit: $error')),
+      );
+    }
   }
 
   @override
@@ -4175,9 +4753,7 @@ class _OwnerEditUnitPageState extends State<OwnerEditUnitPage> {
               border: OutlineInputBorder(),
             ),
           ),
-
           const SizedBox(height: 14),
-
           TextField(
             controller: typeController,
             decoration: const InputDecoration(
@@ -4186,31 +4762,18 @@ class _OwnerEditUnitPageState extends State<OwnerEditUnitPage> {
               border: OutlineInputBorder(),
             ),
           ),
-
           const SizedBox(height: 14),
-
           TextField(
             controller: rentController,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
             decoration: const InputDecoration(
-              labelText: 'Rent',
+              labelText: 'Monthly rent',
               prefixIcon: Icon(Icons.payments_outlined),
+              helperText: 'Changes update the upcoming subscription calculation.',
               border: OutlineInputBorder(),
             ),
           ),
-
           const SizedBox(height: 14),
-
-          TextField(
-            controller: tenantController,
-            decoration: const InputDecoration(
-              labelText: 'Tenant',
-              prefixIcon: Icon(Icons.person_outline),
-              border: OutlineInputBorder(),
-            ),
-          ),
-
-          const SizedBox(height: 18),
-
           DropdownButtonFormField<String>(
             initialValue: selectedStatus,
             decoration: const InputDecoration(
@@ -4221,32 +4784,28 @@ class _OwnerEditUnitPageState extends State<OwnerEditUnitPage> {
             items: const [
               DropdownMenuItem(value: 'Vacant', child: Text('Vacant')),
               DropdownMenuItem(value: 'Occupied', child: Text('Occupied')),
-              DropdownMenuItem(
-                value: 'Maintenance',
-                child: Text('Maintenance'),
-              ),
+              DropdownMenuItem(value: 'Maintenance', child: Text('Maintenance')),
               DropdownMenuItem(value: 'Reserved', child: Text('Reserved')),
             ],
-            onChanged: (value) {
-              if (value != null) {
-                setState(() {
-                  selectedStatus = value;
-                });
-              }
-            },
+            onChanged: _saving
+                ? null
+                : (value) {
+                    if (value != null) setState(() => selectedStatus = value);
+                  },
           ),
-
           const SizedBox(height: 25),
-
           SizedBox(
             width: double.infinity,
             child: FilledButton.icon(
-              onPressed: saveUnit,
-              icon: const Icon(Icons.save_outlined),
-              label: const Padding(
-                padding: EdgeInsets.symmetric(vertical: 14),
-                child: Text('SAVE UNIT'),
-              ),
+              onPressed: _saving ? null : saveUnit,
+              icon: _saving
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.save_outlined),
+              label: Text(_saving ? 'Saving…' : 'SAVE UNIT'),
             ),
           ),
         ],
@@ -4255,7 +4814,6 @@ class _OwnerEditUnitPageState extends State<OwnerEditUnitPage> {
   }
 }
 
-// ============================================================
 // APARTMENTS SCREEN
 // ============================================================
 
@@ -4275,6 +4833,7 @@ class PublicPropertyDetailsPage extends StatefulWidget {
 
 class _PublicPropertyDetailsPageState extends State<PublicPropertyDetailsPage> {
   bool _bookingSubmitting = false;
+  bool _openingChat = false;
   final PageController _pageController = PageController();
 
   int _currentPhoto = 0;
@@ -4544,6 +5103,30 @@ class _PublicPropertyDetailsPageState extends State<PublicPropertyDetailsPage> {
                       ),
                     ],
                   ),
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: _openingChat ? null : _messageLandlord,
+                      icon: _openingChat
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.chat_bubble_outline_rounded),
+                      label: const Text(
+                        'MESSAGE LANDLORD',
+                        style: TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(vertical: 16),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -4788,6 +5371,74 @@ class _PublicPropertyDetailsPageState extends State<PublicPropertyDetailsPage> {
     _showBookingDialog();
   }
 
+  Future<void> _messageLandlord() async {
+    final user = OpenNestStore.supabase.auth.currentUser;
+    if (user == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Sign in to message this property\'s landlord.'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      await Navigator.push(
+        context,
+        MaterialPageRoute(builder: (_) => const JUMAALoginPage()),
+      );
+      return;
+    }
+
+    if (_openingChat) return;
+    setState(() => _openingChat = true);
+
+    try {
+      // This server-side directory returns only contacts the signed-in
+      // account is permitted to message for this specific property.
+      final response = await OpenNestStore.supabase.rpc(
+        'get_messaging_contacts',
+        params: {'p_property_id': widget.property.id},
+      );
+      final contacts = List<Map<String, dynamic>>.from(response);
+      final landlord = contacts.cast<Map<String, dynamic>?>().firstWhere(
+        (contact) =>
+            contact?['role']?.toString().trim().toLowerCase() == 'landlord' &&
+            contact?['can_chat'] == true,
+        orElse: () => null,
+      );
+
+      final landlordId = landlord?['profile_id']?.toString() ?? '';
+      if (landlordId.isEmpty) {
+        throw Exception(
+          'This account is not permitted to message the landlord for this property.',
+        );
+      }
+
+      if (!mounted) return;
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => ChatScreen(
+            propertyId: widget.property.id,
+            landlordId: landlordId,
+            otherUserName:
+                landlord?['display_name']?.toString() ?? 'Landlord',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            e.toString().replaceFirst('Exception: ', ''),
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _openingChat = false);
+    }
+  }
+
   Future<void> _showPropertyLocation() async {
     final property = widget.property;
     final latitude = property.latitude;
@@ -4895,8 +5546,9 @@ class _PublicPropertyDetailsPageState extends State<PublicPropertyDetailsPage> {
                     child: FilledButton.icon(
                       onPressed: () async {
                         final mapsUrl = Uri.parse(
-                          'https://www.google.com/maps/search/?api=1'
-                          '&query=${Uri.encodeComponent(areaLabel)}',
+                          'https://www.google.com/maps/dir/?api=1'
+                          '&destination=${Uri.encodeComponent(areaLabel)}'
+                          '&travelmode=driving',
                         );
 
                         final launched = await launchUrl(
@@ -6492,116 +7144,161 @@ class _ApartmentsPageState extends State<ApartmentsPage> {
           style: TextStyle(fontWeight: FontWeight.bold),
         ),
       ),
-      body: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
-            child: TextField(
-              onChanged: (value) {
-                setState(() {
-                  searchQuery = value;
-                });
-              },
-              decoration: InputDecoration(
-                hintText: 'Search apartment or location...',
-                prefixIcon: const Icon(Icons.search_rounded),
-                suffixIcon: searchQuery.isNotEmpty
-                    ? IconButton(
-                        icon: const Icon(Icons.clear_rounded),
-                        onPressed: () {
-                          setState(() {
-                            searchQuery = '';
-                          });
-                        },
-                      )
-                    : null,
-                filled: true,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(16),
-                  borderSide: BorderSide.none,
-                ),
-              ),
-            ),
-          ),
-
-          // ACTIVE FILTERS
-          if (hasFilters)
-            SizedBox(
-              height: 42,
-              child: ListView(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 16),
+      body: CustomScrollView(
+        slivers: [
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  if (selectedCounty != null)
-                    _filterChip(Icons.location_city_outlined, selectedCounty!),
-                  if (selectedSubcounty != null)
-                    _filterChip(Icons.map_outlined, selectedSubcounty!),
-                  if (selectedHouseType != null)
-                    _filterChip(Icons.home_work_outlined, selectedHouseType!),
-                  if (minimumRent != null || maximumRent != null)
-                    _filterChip(Icons.payments_outlined, _rentFilterLabel()),
-                  ActionChip(
-                    label: const Text('Clear'),
-                    avatar: const Icon(Icons.close, size: 17),
-                    onPressed: _clearFilters,
+                  const Text(
+                    'Find your next home',
+                    style: TextStyle(
+                      fontSize: 25,
+                      fontWeight: FontWeight.w800,
+                      color: Color(0xFF0B3D2E),
+                    ),
+                  ),
+                  const SizedBox(height: 5),
+                  Text(
+                    'Search apartments and connect with landlords.',
+                    style: TextStyle(color: Colors.grey.shade600, fontSize: 13),
+                  ),
+                  const SizedBox(height: 16),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          onChanged: (value) => setState(() => searchQuery = value),
+                          decoration: InputDecoration(
+                            hintText: 'Search apartments or locations',
+                            prefixIcon: const Icon(Icons.search_rounded),
+                            suffixIcon: searchQuery.isEmpty
+                                ? null
+                                : IconButton(
+                                    icon: const Icon(Icons.close_rounded),
+                                    onPressed: () => setState(() => searchQuery = ''),
+                                  ),
+                            filled: true,
+                            fillColor: Colors.white,
+                            contentPadding: const EdgeInsets.symmetric(vertical: 13),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(15),
+                              borderSide: BorderSide(color: Colors.grey.shade300),
+                            ),
+                            enabledBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(15),
+                              borderSide: BorderSide(color: Colors.grey.shade300),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 9),
+                      Material(
+                        color: const Color(0xFF0B3D2E),
+                        borderRadius: BorderRadius.circular(14),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(14),
+                          onTap: _openFilters,
+                          child: SizedBox(
+                            width: 50,
+                            height: 52,
+                            child: Stack(
+                              alignment: Alignment.center,
+                              children: [
+                                const Icon(Icons.tune_rounded, color: Colors.white),
+                                if (hasFilters)
+                                  Positioned(
+                                    right: 9,
+                                    top: 8,
+                                    child: Container(
+                                      width: 8,
+                                      height: 8,
+                                      decoration: const BoxDecoration(
+                                        color: Colors.orange,
+                                        shape: BoxShape.circle,
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (hasFilters) ...[
+                    const SizedBox(height: 9),
+                    SizedBox(
+                      height: 38,
+                      child: ListView(
+                        scrollDirection: Axis.horizontal,
+                        children: [
+                          if (selectedCounty != null)
+                            _filterChip(Icons.location_city_outlined, selectedCounty!),
+                          if (selectedSubcounty != null)
+                            _filterChip(Icons.map_outlined, selectedSubcounty!),
+                          if (selectedHouseType != null)
+                            _filterChip(Icons.home_work_outlined, selectedHouseType!),
+                          if (minimumRent != null || maximumRent != null)
+                            _filterChip(Icons.payments_outlined, _rentFilterLabel()),
+                          ActionChip(
+                            label: const Text('Clear'),
+                            avatar: const Icon(Icons.close, size: 16),
+                            onPressed: _clearFilters,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      Text(
+                        '${results.length} properties found',
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      const Spacer(),
+                      if (hasFilters)
+                        TextButton(
+                          onPressed: _clearFilters,
+                          child: const Text('Clear filters'),
+                        ),
+                    ],
                   ),
                 ],
               ),
             ),
-
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-            child: Row(
-              children: [
-                Text(
-                  '${results.length} apartments',
-                  style: TextStyle(
-                    color: Colors.grey.shade700,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const Spacer(),
-                if (hasFilters)
-                  Text(
-                    'Filters active',
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.primary,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
+          ),
+          if (results.isEmpty)
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: _emptyState(),
+            )
+          else
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(14, 2, 14, 24),
+              sliver: SliverLayoutBuilder(
+                builder: (context, constraints) {
+                  final width = constraints.crossAxisExtent;
+                  final columns = width < 600 ? 2 : width < 1000 ? 3 : 4;
+                  return SliverGrid(
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: columns,
+                      crossAxisSpacing: 10,
+                      mainAxisSpacing: 10,
+                      childAspectRatio: width < 600 ? 0.57 : 0.72,
                     ),
-                  ),
-              ],
+                    delegate: SliverChildBuilderDelegate(
+                      (context, index) => _propertyCard(results[index]),
+                      childCount: results.length,
+                    ),
+                  );
+                },
+              ),
             ),
-          ),
-
-          Expanded(
-            child: results.isEmpty
-                ? _emptyState()
-                : ListView.builder(
-                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 100),
-                    itemCount: results.length,
-                    itemBuilder: (context, index) {
-                      return _propertyCard(results[index]);
-                    },
-                  ),
-          ),
         ],
-      ),
-
-      // YOUR REQUESTED FILTER BUTTON AT THE BOTTOM
-      bottomNavigationBar: SafeArea(
-        minimum: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-        child: SizedBox(
-          height: 52,
-          child: FilledButton.icon(
-            onPressed: _openFilters,
-            icon: const Icon(Icons.tune_rounded),
-            label: Text(
-              hasFilters ? 'FILTERS ACTIVE' : 'FILTER APARTMENTS',
-              style: const TextStyle(fontWeight: FontWeight.bold),
-            ),
-          ),
-        ),
       ),
     );
   }
@@ -6629,156 +7326,82 @@ class _ApartmentsPageState extends State<ApartmentsPage> {
     final units = unitsForProperty(property.id);
     final available = availableUnits(property);
     final images = propertyImages(property.id);
-
     final primary = Theme.of(context).colorScheme.primary;
-    final surface = Theme.of(context).colorScheme.surface;
 
     return Card(
-      elevation: 1,
-      margin: const EdgeInsets.only(bottom: 6),
+      elevation: 2,
+      margin: EdgeInsets.zero,
       clipBehavior: Clip.antiAlias,
-      color: surface,
+      color: Colors.white,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(color: primary.withValues(alpha: 0.08)),
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: primary.withValues(alpha: 0.10)),
       ),
       child: InkWell(
         onTap: () => _showPropertyDetails(property),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             SizedBox(
-              width: 105,
-              height: 118,
+              height: 112,
               child: _propertyImage(property, images),
             ),
-
             Expanded(
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(9, 7, 8, 7),
+                padding: const EdgeInsets.fromLTRB(9, 9, 9, 8),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
                       property.name,
-                      maxLines: 1,
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.bold,
-                        color: primary,
+                      style: const TextStyle(
+                        color: Color(0xFF17211D),
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800,
                       ),
                     ),
-
-                    const SizedBox(height: 2),
-
+                    const SizedBox(height: 5),
                     Row(
                       children: [
-                        Icon(
-                          Icons.location_on_rounded,
-                          size: 12,
-                          color: primary.withValues(alpha: 0.75),
-                        ),
-                        const SizedBox(width: 2),
+                        const Icon(Icons.location_on_outlined,
+                            size: 13, color: Colors.black54),
+                        const SizedBox(width: 3),
                         Expanded(
                           child: Text(
                             propertyLocation(property),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
-                              fontSize: 9.5,
+                              fontSize: 10,
                               color: Colors.black54,
                             ),
                           ),
                         ),
                       ],
                     ),
-
-                    const SizedBox(height: 3),
-
-                    Text(
-                      propertyDescription(property),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 9.5,
-                        color: Colors.black45,
-                      ),
-                    ),
-
-                    const SizedBox(height: 5),
-
-                    Row(
+                    const SizedBox(height: 7),
+                    Wrap(
+                      spacing: 4,
+                      runSpacing: 4,
                       children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 5,
-                            vertical: 3,
-                          ),
-                          decoration: BoxDecoration(
-                            color: primary.withValues(alpha: 0.09),
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.apartment_rounded,
-                                size: 11,
-                                color: primary,
-                              ),
-                              const SizedBox(width: 2),
-                              Text(
-                                '${units.length}',
-                                style: TextStyle(
-                                  fontSize: 9,
-                                  fontWeight: FontWeight.w700,
-                                  color: primary,
-                                ),
-                              ),
-                            ],
-                          ),
+                        _compactPropertyTag(
+                          Icons.apartment_outlined,
+                          '${units.length} units',
+                          primary,
                         ),
-
-                        const SizedBox(width: 4),
-
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 5,
-                            vertical: 3,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.green.withValues(alpha: 0.10),
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Icon(
-                                Icons.check_circle_rounded,
-                                size: 11,
-                                color: Colors.green,
-                              ),
-                              const SizedBox(width: 2),
-                              Text(
-                                '$available available',
-                                style: const TextStyle(
-                                  fontSize: 9,
-                                  fontWeight: FontWeight.w700,
-                                  color: Colors.green,
-                                ),
-                              ),
-                            ],
-                          ),
+                        _compactPropertyTag(
+                          Icons.check_circle_outline,
+                          '$available vacant',
+                          Colors.green.shade700,
                         ),
                       ],
                     ),
-
-                    const SizedBox(height: 5),
-
+                    const Spacer(),
                     SizedBox(
-                      height: 25,
                       width: double.infinity,
+                      height: 34,
                       child: FilledButton(
                         onPressed: () => _showPropertyDetails(property),
                         style: FilledButton.styleFrom(
@@ -6787,7 +7410,7 @@ class _ApartmentsPageState extends State<ApartmentsPage> {
                           visualDensity: VisualDensity.compact,
                           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                           shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(7),
+                            borderRadius: BorderRadius.circular(9),
                           ),
                         ),
                         child: const Text(
@@ -6805,6 +7428,31 @@ class _ApartmentsPageState extends State<ApartmentsPage> {
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _compactPropertyTag(IconData icon, String label, Color color) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.09),
+        borderRadius: BorderRadius.circular(7),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 11, color: color),
+          const SizedBox(width: 3),
+          Text(
+            label,
+            style: TextStyle(
+              color: color,
+              fontSize: 9,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -7001,6 +7649,7 @@ class _OwnerPaymentsPageState extends State<OwnerPaymentsPage> {
             created_at
           ''')
           .inFilter('property_id', propertyIds)
+          .eq('account_status', 'active')
           .order('created_at', ascending: false);
 
       final payments = List<Map<String, dynamic>>.from(paymentResponse);
@@ -7083,6 +7732,14 @@ class _OwnerPaymentsPageState extends State<OwnerPaymentsPage> {
           style: TextStyle(fontWeight: FontWeight.bold),
         ),
         actions: [
+          IconButton(
+            tooltip: 'Rent accounting',
+            icon: const Icon(Icons.home_work_outlined),
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const OwnerRentCollectionPage()),
+            ),
+          ),
           IconButton(
             tooltip: 'Refresh',
             icon: const Icon(Icons.refresh),
@@ -7976,7 +8633,11 @@ class OpenNestStore {
           id: unitId,
           number: row['unit_number']?.toString() ?? '',
           type: row['unit_type']?.toString() ?? '',
-          rent: row['monthly_rent']?.toString() ?? '0',
+          rent: ((row['monthly_rent'] as num?)?.toDouble() ?? 0) > 0
+
+              ? row['monthly_rent'].toString()
+
+              : (row['rent']?.toString() ?? '0'),
           tenant: '',
           status: _normalizeUnitStatus(row['status']?.toString() ?? 'vacant'),
           propertyId: propertyId,
@@ -8116,6 +8777,8 @@ class OpenNestStore {
             unit_number,
             unit_type,
             monthly_rent,
+
+            rent,
             status
           ''')
           .inFilter('property_id', propertyIds.toList());
@@ -8224,6 +8887,9 @@ class OpenNestStore {
     owners.clear();
 
     for (int i = 0; i < count; i++) {
+      // Remove passwords saved by older JUMAA versions. Owner authentication
+      // is handled exclusively by Supabase Auth.
+      await prefs.remove('owner_${i}_password');
       final email = prefs.getString('owner_${i}_email');
 
       if (email == null || email.isEmpty) {
@@ -8238,7 +8904,6 @@ class OpenNestStore {
           fullName: prefs.getString('owner_${i}_fullName') ?? '',
           email: email,
           phone: prefs.getString('owner_${i}_phone') ?? '',
-          password: prefs.getString('owner_${i}_password') ?? '',
           propertyName: prefs.getString('owner_${i}_propertyName') ?? '',
           location: prefs.getString('owner_${i}_location') ?? '',
           units: prefs.getString('owner_${i}_units') ?? '',
@@ -8256,11 +8921,12 @@ class OpenNestStore {
     for (int i = 0; i < owners.length; i++) {
       final owner = owners[i];
 
+      // Clear any plaintext password left by earlier app versions.
+      await prefs.remove('owner_${i}_password');
       await prefs.setString('owner_${i}_id', owner.id);
       await prefs.setString('owner_${i}_fullName', owner.fullName);
       await prefs.setString('owner_${i}_email', owner.email);
       await prefs.setString('owner_${i}_phone', owner.phone);
-      await prefs.setString('owner_${i}_password', owner.password);
       await prefs.setString('owner_${i}_propertyName', owner.propertyName);
       await prefs.setString('owner_${i}_location', owner.location);
       await prefs.setString('owner_${i}_units', owner.units);
@@ -8404,10 +9070,8 @@ class OpenNestStore {
       await prefs.setString('landlord_${i}_fullName', landlord.fullName);
       await prefs.setString('landlord_${i}_email', landlord.email);
       await prefs.setString('landlord_${i}_phone', landlord.phone);
-      await prefs.setString(
-        'landlord_${i}_password',
-        landlord.temporaryPassword,
-      );
+      // Do not persist temporary or permanent passwords on the device.
+      await prefs.remove('landlord_${i}_password');
       await prefs.setBool(
         'landlord_${i}_mustReset',
         landlord.mustResetPassword,
@@ -8481,6 +9145,19 @@ class OpenNestStore {
         return null;
       }
 
+      // The profiles table is authoritative for the mandatory first-login
+      // password reset. Fail closed if its status cannot be read.
+      final authProfile = await supabase
+          .from('profiles')
+          .select('role,must_reset_password')
+          .eq('id', user.id)
+          .maybeSingle();
+
+      if (authProfile == null ||
+          authProfile['role']?.toString().toLowerCase() != 'landlord') {
+        throw Exception('Landlord authentication profile could not be verified.');
+      }
+
       final propertyRow = await supabase
           .from('properties')
           .select('id, name')
@@ -8493,7 +9170,7 @@ class OpenNestStore {
         email: landlordRow['email']?.toString() ?? user.email ?? '',
         phone: landlordRow['phone']?.toString() ?? '',
         temporaryPassword: '',
-        mustResetPassword: false,
+        mustResetPassword: authProfile['must_reset_password'] == true,
         propertyName: propertyRow?['name']?.toString() ?? '',
         propertyId: propertyRow?['id']?.toString() ?? '',
       );
@@ -8560,6 +9237,28 @@ class OpenNestStore {
       }
 
       final profile = Map<String, dynamic>.from(tenantRow);
+
+      // Tenant invitations require a password change before dashboard access.
+      // Fail closed if the profile flag cannot be verified.
+      var mustResetPassword = true;
+      try {
+        final authProfile = await supabase
+            .from('profiles')
+            .select('must_reset_password')
+            .eq('id', user.id)
+            .maybeSingle();
+
+        if (authProfile == null) {
+          throw Exception('Tenant authentication profile was not found.');
+        }
+        mustResetPassword = authProfile['must_reset_password'] == true;
+      } catch (_) {
+        debugPrint(
+          'TENANT PASSWORD STATUS: could not verify reset requirement; '
+          'requiring a password change.',
+        );
+      }
+      profile['must_reset_password'] = mustResetPassword;
 
       final propertyId = tenantRow['property_id']?.toString().trim() ?? '';
       final unitId = tenantRow['unit_id']?.toString().trim() ?? '';
@@ -8658,6 +9357,177 @@ class OpenNestStore {
 }
 
 // ============================================================
+// TENANT FIRST-LOGIN PASSWORD CHANGE
+// ============================================================
+
+class TenantResetPasswordPage extends StatefulWidget {
+  final Map<String, dynamic> tenantProfile;
+
+  const TenantResetPasswordPage({super.key, required this.tenantProfile});
+
+  @override
+  State<TenantResetPasswordPage> createState() =>
+      _TenantResetPasswordPageState();
+}
+
+class _TenantResetPasswordPageState extends State<TenantResetPasswordPage> {
+  final _passwordController = TextEditingController();
+  final _confirmController = TextEditingController();
+  bool _obscurePassword = true;
+  bool _obscureConfirm = true;
+  bool _saving = false;
+
+  Future<void> _savePassword() async {
+    final password = _passwordController.text;
+    final confirmation = _confirmController.text;
+
+    if (password.length < 8) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Your new password must be at least 8 characters.'),
+        ),
+      );
+      return;
+    }
+
+    if (password != confirmation) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('The passwords do not match.')),
+      );
+      return;
+    }
+
+    setState(() => _saving = true);
+    try {
+      final response = await OpenNestStore.supabase.functions.invoke(
+        'update-tenant-password',
+        body: {'new_password': password},
+      );
+      final data = response.data;
+      if (data is! Map || data['success'] != true) {
+        throw Exception(
+          data is Map && data['error'] != null
+              ? data['error'].toString()
+              : 'Could not update your password.',
+        );
+      }
+
+      widget.tenantProfile['must_reset_password'] = false;
+      if (!mounted) return;
+
+      Navigator.pushAndRemoveUntil(
+        context,
+        MaterialPageRoute(
+          builder: (_) => TenantDashboardPage(
+            tenantProfile: widget.tenantProfile,
+          ),
+        ),
+        (route) => false,
+      );
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _saving = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            error.toString().replaceFirst('Exception: ', ''),
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _passwordController.dispose();
+    _confirmController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final name = widget.tenantProfile['full_name']?.toString() ?? 'Tenant';
+    return Scaffold(
+      appBar: AppBar(
+        automaticallyImplyLeading: false,
+        title: const Text('Create New Password'),
+      ),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(24),
+          children: [
+            const SizedBox(height: 24),
+            const Icon(Icons.lock_reset_rounded, size: 72),
+            const SizedBox(height: 20),
+            const Text(
+              'Secure your account',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              'Welcome $name. Your temporary password is for first-time '
+              'access only. Create a new password to continue to JUMAA.',
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 30),
+            TextField(
+              controller: _passwordController,
+              obscureText: _obscurePassword,
+              decoration: InputDecoration(
+                labelText: 'New password',
+                border: const OutlineInputBorder(),
+                suffixIcon: IconButton(
+                  onPressed: () => setState(
+                    () => _obscurePassword = !_obscurePassword,
+                  ),
+                  icon: Icon(
+                    _obscurePassword
+                        ? Icons.visibility_outlined
+                        : Icons.visibility_off_outlined,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              controller: _confirmController,
+              obscureText: _obscureConfirm,
+              decoration: InputDecoration(
+                labelText: 'Confirm new password',
+                border: const OutlineInputBorder(),
+                suffixIcon: IconButton(
+                  onPressed: () => setState(
+                    () => _obscureConfirm = !_obscureConfirm,
+                  ),
+                  icon: Icon(
+                    _obscureConfirm
+                        ? Icons.visibility_outlined
+                        : Icons.visibility_off_outlined,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 24),
+            FilledButton(
+              onPressed: _saving ? null : _savePassword,
+              child: _saving
+                  ? const SizedBox(
+                      height: 20,
+                      width: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Text('SAVE NEW PASSWORD'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ============================================================
 // JUMAA - TENANT DASHBOARD
 // ============================================================
 
@@ -8672,6 +9542,31 @@ class TenantDashboardPage extends StatefulWidget {
 
 class _TenantDashboardPageState extends State<TenantDashboardPage> {
   int currentIndex = 0;
+  bool _isSubscriptionRestricted = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _checkSubscriptionAccess();
+  }
+
+  Future<void> _checkSubscriptionAccess() async {
+    try {
+      final access = await OpenNestStore.supabase.rpc(
+        'get_jumaa_account_access_state',
+      );
+      final restricted = access is Map && access['is_restricted'] == true;
+      if (!mounted) return;
+      setState(() {
+        _isSubscriptionRestricted = restricted;
+        if (restricted && !const [1, 5].contains(currentIndex)) {
+          currentIndex = 1;
+        }
+      });
+    } catch (error) {
+      debugPrint('TENANT SUBSCRIPTION ACCESS CHECK ERROR: $error');
+    }
+  }
 
   Map<String, dynamic> get tenant {
     return widget.tenantProfile;
@@ -8737,11 +9632,46 @@ class _TenantDashboardPageState extends State<TenantDashboardPage> {
   Future<void> _selectPage(int index) async {
     if (!mounted) return;
 
-    // Dashboard is always available.
+    try {
+      final access = await OpenNestStore.supabase.rpc(
+        'get_jumaa_account_access_state',
+      );
+      final restricted = access is Map && access['is_restricted'] == true;
+      if (mounted && restricted != _isSubscriptionRestricted) {
+        setState(() {
+          _isSubscriptionRestricted = restricted;
+          if (restricted && !const [1, 5].contains(currentIndex)) {
+            currentIndex = 1;
+          }
+        });
+      }
+      if (restricted) {
+        if (!const [1, 5].contains(index)) {
+          if (mounted) {
+            setState(() => currentIndex = 1);
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Your property owner subscription is suspended. Messages and Settings remain available.'),
+              ),
+            );
+          }
+          return;
+        }
+        if (!mounted) return;
+        setState(() => currentIndex = index);
+        return;
+      }
+    } catch (error) {
+      debugPrint('TENANT SUBSCRIPTION ACCESS REFRESH ERROR: $error');
+      if (_isSubscriptionRestricted && !const [1, 5].contains(index)) {
+        if (mounted) setState(() => currentIndex = 1);
+        return;
+      }
+    }
+
+    // Dashboard is always available when the subscription is active.
     if (index == 0) {
-      setState(() {
-        currentIndex = 0;
-      });
+      setState(() => currentIndex = 0);
       return;
     }
 
@@ -8791,7 +9721,7 @@ class _TenantDashboardPageState extends State<TenantDashboardPage> {
     ),
     const TenantAnnouncementsPage(),
     TenantNotificationsPage(tenantProfile: widget.tenantProfile),
-    PaymentsPage(tenantProfile: widget.tenantProfile),
+    TenantRentCollectionPage(tenantProfile: widget.tenantProfile),
     SettingsPage(
       isDarkMode: Theme.of(context).brightness == Brightness.dark,
       onDarkModeChanged: (enabled) {
@@ -9360,7 +10290,7 @@ class _TenantDashboardPageState extends State<TenantDashboardPage> {
       ),
       const TenantAnnouncementsPage(),
       TenantNotificationsPage(tenantProfile: widget.tenantProfile),
-      PaymentsPage(tenantProfile: widget.tenantProfile),
+      TenantRentCollectionPage(tenantProfile: widget.tenantProfile),
       SettingsPage(
         isDarkMode: Theme.of(context).brightness == Brightness.dark,
         onDarkModeChanged: (enabled) {
@@ -9373,7 +10303,31 @@ class _TenantDashboardPageState extends State<TenantDashboardPage> {
       ),
     ];
 
-    return Scaffold(
+    return PopScope<Object?>(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) return;
+        if (_isSubscriptionRestricted) {
+          if (currentIndex != 1) {
+            setState(() => currentIndex = 1);
+          } else {
+            ScaffoldMessenger.of(context)
+              ..hideCurrentSnackBar()
+              ..showSnackBar(
+                const SnackBar(content: Text('Messages and Settings remain available while the owner subscription is suspended.')),
+              );
+          }
+        } else if (currentIndex != 0) {
+          setState(() => currentIndex = 0);
+        } else {
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(
+              const SnackBar(content: Text('You are already on your home dashboard.')),
+            );
+        }
+      },
+      child: Scaffold(
       body: IndexedStack(index: currentIndex, children: pages),
       bottomNavigationBar: NavigationBarTheme(
         data: const NavigationBarThemeData(
@@ -9384,9 +10338,35 @@ class _TenantDashboardPageState extends State<TenantDashboardPage> {
           iconTheme: WidgetStatePropertyAll(IconThemeData(size: 21)),
         ),
         child: NavigationBar(
-          selectedIndex: currentIndex,
-          onDestinationSelected: _selectPage,
-          destinations: const [
+          selectedIndex: _isSubscriptionRestricted
+              ? SubscriptionAccessPolicy.visiblePageIndices(
+                  'tenant',
+                  restricted: true,
+                ).indexOf(currentIndex)
+              : currentIndex,
+          onDestinationSelected: (visibleIndex) {
+            final visible = _isSubscriptionRestricted
+                ? SubscriptionAccessPolicy.visiblePageIndices(
+                    'tenant',
+                    restricted: true,
+                  )
+                : List<int>.generate(pages.length, (index) => index);
+            _selectPage(visible[visibleIndex]);
+          },
+          destinations: _isSubscriptionRestricted
+              ? const [
+                  NavigationDestination(
+                    icon: Icon(Icons.chat_bubble_outline),
+                    selectedIcon: Icon(Icons.chat_bubble),
+                    label: 'Messages',
+                  ),
+                  NavigationDestination(
+                    icon: Icon(Icons.settings_outlined),
+                    selectedIcon: Icon(Icons.settings),
+                    label: 'Settings',
+                  ),
+                ]
+              : const [
             NavigationDestination(
               icon: Icon(Icons.dashboard_outlined),
               selectedIcon: Icon(Icons.dashboard),
@@ -9419,6 +10399,7 @@ class _TenantDashboardPageState extends State<TenantDashboardPage> {
             ),
           ],
         ),
+      ),
       ),
     );
   }
@@ -9924,6 +10905,12 @@ class _TenantsPageState extends State<TenantsPage> {
       final loadedTenants = <Tenant>[];
 
       for (final row in response) {
+        // Keep legacy rows with a null status visible, but never show an
+        // inactive tenant whose login/account has been closed.
+        if (!isVisibleTenantAccountStatus(row['account_status'])) {
+          continue;
+        }
+
         final unit = row['units'];
 
         String unitNumber = '';
@@ -10866,12 +11853,12 @@ class _LandlordLoginPageState extends State<LandlordLoginPage> {
   bool isLoading = false;
 
   Future<void> _login() async {
-    final email = emailController.text.trim().toLowerCase();
+    final identifier = emailController.text.trim();
     final password = passwordController.text;
 
-    if (email.isEmpty || password.isEmpty) {
+    if (identifier.isEmpty || password.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Enter your email and password.')),
+        const SnackBar(content: Text('Enter your email or phone number and password.')),
       );
       return;
     }
@@ -10881,12 +11868,11 @@ class _LandlordLoginPageState extends State<LandlordLoginPage> {
     });
 
     try {
-      final response = await OpenNestStore.supabase.auth.signInWithPassword(
-        email: email,
-        password: password,
-      );
+      await _signInWithEmailOrPhone(identifier, password);
 
-      if (response.user == null) {
+      final responseUser = OpenNestStore.supabase.auth.currentUser;
+
+      if (responseUser == null) {
         throw const AuthException('Login failed.');
       }
 
@@ -10956,6 +11942,7 @@ class _LandlordLoginPageState extends State<LandlordLoginPage> {
         ),
       );
     } on AuthException catch (e) {
+      await OpenNestStore.supabase.auth.signOut();
       if (!mounted) return;
 
       setState(() {
@@ -10971,6 +11958,7 @@ class _LandlordLoginPageState extends State<LandlordLoginPage> {
         ),
       );
     } catch (e) {
+      await OpenNestStore.supabase.auth.signOut();
       if (!mounted) return;
 
       setState(() {
@@ -11015,11 +12003,13 @@ class _LandlordLoginPageState extends State<LandlordLoginPage> {
                   const SizedBox(height: 32),
                   TextField(
                     controller: emailController,
-                    keyboardType: TextInputType.emailAddress,
+                    keyboardType: TextInputType.text,
+                    autocorrect: false,
                     style: const TextStyle(color: Colors.black, fontSize: 16),
                     cursorColor: Colors.black,
                     decoration: InputDecoration(
-                      labelText: 'Email',
+                      labelText: 'Email or phone number',
+                      hintText: 'Enter your registered email or phone number',
                       labelStyle: const TextStyle(color: Colors.grey),
                       prefixIcon: const Icon(
                         Icons.email_outlined,
@@ -11173,7 +12163,7 @@ class _LandlordResetPasswordPageState extends State<LandlordResetPasswordPage> {
         );
       }
 
-      widget.landlord.temporaryPassword = password;
+      widget.landlord.temporaryPassword = '';
       widget.landlord.mustResetPassword = false;
 
       await OpenNestStore.saveLandlords();
@@ -12126,6 +13116,8 @@ class _SettingsPageState extends State<SettingsPage> {
   bool notificationsEnabled = true;
   bool _isApartmentOwner = false;
   String selectedLanguage = 'English';
+  List<Map<String, dynamic>> _pendingTenantDeletionRequests = [];
+  RealtimeChannel? _tenantDeletionChannel;
 
   String managerName = 'Apartment Manager';
   String managerRole = 'Administrator';
@@ -12183,6 +13175,41 @@ class _SettingsPageState extends State<SettingsPage> {
     super.initState();
     _loadTenantSettingsIdentity();
     _loadOwnerRole();
+    _loadTenantDeletionRequests();
+    _subscribeToTenantDeletionRequests();
+  }
+
+  void _subscribeToTenantDeletionRequests() {
+    final userId = Supabase.instance.client.auth.currentUser?.id;
+    if (userId == null || widget.tenantProfile == null) return;
+    _tenantDeletionChannel = Supabase.instance.client
+        .channel('tenant_deletion_requests_$userId')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.insert,
+          schema: 'public',
+          table: 'tenant_account_deletion_requests',
+          callback: (payload) {
+            final row = Map<String, dynamic>.from(payload.newRecord);
+            if (row['tenant_auth_user_id']?.toString() != userId ||
+                row['status']?.toString() != 'pending_tenant_confirmation') {
+              return;
+            }
+            unawaited(_loadTenantDeletionRequests());
+            if (mounted) {
+              unawaited(_reviewTenantDeletionRequest(row));
+            }
+          },
+        )
+        .subscribe();
+  }
+
+  @override
+  void dispose() {
+    final channel = _tenantDeletionChannel;
+    if (channel != null) {
+      unawaited(Supabase.instance.client.removeChannel(channel));
+    }
+    super.dispose();
   }
 
   Future<void> _loadOwnerRole() async {
@@ -12320,6 +13347,52 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ),
 
+          if (widget.tenantProfile != null) ...[
+            const SizedBox(height: 22),
+            _sectionTitle('Account & privacy'),
+            const SizedBox(height: 8),
+            if (_pendingTenantDeletionRequests.isNotEmpty)
+              Card(
+                color: Theme.of(context).colorScheme.errorContainer.withValues(alpha: 0.35),
+                child: Column(
+                  children: [
+                    for (final request in _pendingTenantDeletionRequests)
+                      ListTile(
+                        leading: const Icon(Icons.gpp_maybe_outlined, color: Colors.deepOrange),
+                        title: Text(
+                          request['status']?.toString() == 'pending_tenant_confirmation'
+                              ? 'Tenant removal verification'
+                              : 'Finish approved account removal',
+                          style: TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        subtitle: Text(
+                          request['status']?.toString() == 'pending_tenant_confirmation'
+                              ? 'Your landlord has requested to remove your tenant account. Tap to choose YES or NO.'
+                              : 'You already approved this request. Tap to retry account closure.',
+                        ),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () => _reviewTenantDeletionRequest(request),
+                      ),
+                  ],
+                ),
+              ),
+            Card(
+              elevation: 0,
+              child: ListTile(
+                leading: const Icon(Icons.person_remove_alt_1_outlined, color: Colors.red),
+                title: const Text(
+                  'Request account deletion',
+                  style: TextStyle(color: Colors.red, fontWeight: FontWeight.w600),
+                ),
+                subtitle: const Text(
+                  'Verify your password to request removal of your JUMAA tenant account.',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: _requestOwnTenantDeletion,
+              ),
+            ),
+          ],
+
           const SizedBox(height: 22),
           _sectionTitle('Support'),
           const SizedBox(height: 8),
@@ -12454,6 +13527,225 @@ class _SettingsPageState extends State<SettingsPage> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(message), behavior: SnackBarBehavior.floating),
     );
+  }
+
+  Future<void> _loadTenantDeletionRequests() async {
+    final userId = Supabase.instance.client.auth.currentUser?.id;
+    if (userId == null || widget.tenantProfile == null) return;
+    try {
+      final rows = await Supabase.instance.client
+          .from('tenant_account_deletion_requests')
+          .select('id, tenant_name, tenant_email, property_id, request_type, status, created_at, expires_at')
+          .eq('tenant_auth_user_id', userId)
+          .inFilter('status', ['pending_tenant_confirmation', 'approved', 'processing'])
+          .order('created_at', ascending: false);
+      if (!mounted) return;
+      setState(() {
+        _pendingTenantDeletionRequests =
+            rows.map((row) => Map<String, dynamic>.from(row)).toList();
+      });
+    } catch (e) {
+      debugPrint('TENANT DELETION REQUEST LOAD ERROR: $e');
+    }
+  }
+
+  Future<void> _reviewTenantDeletionRequest(
+    Map<String, dynamic> request,
+  ) async {
+    final requestId = request['id']?.toString() ?? '';
+    if (requestId.isEmpty) return;
+    var status = request['status']?.toString() ?? 'pending_tenant_confirmation';
+    bool approve = true;
+
+    if (status == 'pending_tenant_confirmation') {
+      final response = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Confirm tenant account removal'),
+          content: const Text(
+            'Your landlord has requested to remove your JUMAA tenant account. '
+            'If you choose YES, your login access will be disabled and your email '
+            'will become available for registration in another apartment. Your '
+            'rent and historical records will be retained. Choose NO to keep '
+            'your account active.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('NO — Keep my account'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: Colors.red),
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('YES — Remove my account'),
+            ),
+          ],
+        ),
+      );
+      if (response == null) return;
+      approve = response;
+    } else {
+      final retry = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Complete approved account removal?'),
+          content: const Text(
+            'You already approved this removal request, but the account closure '
+            'did not finish. You can retry it now.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Not now'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: Colors.red),
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('Retry removal'),
+            ),
+          ],
+        ),
+      );
+      if (retry != true) return;
+    }
+
+    try {
+      if (status == 'pending_tenant_confirmation') {
+        final result = await Supabase.instance.client.rpc(
+          'respond_tenant_deletion',
+          params: {'p_request_id': requestId, 'p_approve': approve},
+        );
+        if (result == 'expired') {
+          await _loadTenantDeletionRequests();
+          _showMessage('This request expired. Your account has not been deleted.');
+          return;
+        }
+        if (!approve) {
+          await _loadTenantDeletionRequests();
+          _showMessage('Request declined. Your account remains active.');
+          return;
+        }
+      }
+
+      final response = await Supabase.instance.client.functions.invoke(
+        'delete-tenant-account',
+        body: {'request_id': requestId},
+      );
+      if (response.data is Map && response.data['success'] == true) {
+        await Supabase.instance.client.auth.signOut();
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.remove('jumaa_logged_in');
+        await prefs.remove('jumaa_logged_in_email');
+        await prefs.remove('jumaa_logged_in_role');
+        if (!mounted) return;
+        Navigator.of(context).pushAndRemoveUntil(
+          MaterialPageRoute(builder: (_) => const JUMAAWelcomePage()),
+          (route) => false,
+        );
+      } else {
+        throw Exception(
+          response.data is Map
+              ? response.data['error']?.toString() ?? 'Account removal failed.'
+              : 'Account removal failed.',
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      _showMessage('Could not process the request: $e');
+      await _loadTenantDeletionRequests();
+    }
+  }
+
+  Future<void> _requestOwnTenantDeletion() async {
+    final user = Supabase.instance.client.auth.currentUser;
+    if (user == null) {
+      _showMessage('Your session has expired. Please sign in again.');
+      return;
+    }
+    final passwordController = TextEditingController();
+    final password = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Verify your identity'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'To request deletion of your tenant account, enter your current password. '
+              'Your account access will be disabled and your email released for future registration.',
+            ),
+            const SizedBox(height: 14),
+            TextField(
+              controller: passwordController,
+              obscureText: true,
+              autofocus: true,
+              decoration: const InputDecoration(
+                labelText: 'Current password',
+                prefixIcon: Icon(Icons.lock_outline),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(dialogContext, passwordController.text),
+            child: const Text('Verify and request deletion'),
+          ),
+        ],
+      ),
+    );
+    passwordController.dispose();
+    if (password == null || password.isEmpty) return;
+
+    try {
+      final client = Supabase.instance.client;
+      final loginIdentifier = (user.email ?? '').isNotEmpty
+          ? user.email!
+          : (user.phone ?? '');
+      if (loginIdentifier.isEmpty) {
+        throw Exception('This account has no email or phone login to verify.');
+      }
+      // Reuse JUMAA's normal email/phone authentication path for re-verification.
+      await _signInWithEmailOrPhone(loginIdentifier, password);
+
+      final requestId = await client.rpc(
+        'request_own_tenant_account_deletion',
+        params: {'p_reason': null},
+      );
+      final response = await client.functions.invoke(
+        'delete-tenant-account',
+        body: {'request_id': requestId.toString()},
+      );
+      if (response.data is Map && response.data['success'] == true) {
+        await client.auth.signOut();
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.remove('jumaa_logged_in');
+        await prefs.remove('jumaa_logged_in_email');
+        await prefs.remove('jumaa_logged_in_role');
+        if (!mounted) return;
+        Navigator.of(context).pushAndRemoveUntil(
+          MaterialPageRoute(builder: (_) => const JUMAAWelcomePage()),
+          (route) => false,
+        );
+      } else {
+        throw Exception(
+          response.data is Map
+              ? response.data['error']?.toString() ?? 'Account deletion failed.'
+              : 'Account deletion failed.',
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        _showMessage('Account deletion request failed: $e');
+        await _loadTenantDeletionRequests();
+      }
+    }
   }
 
   Future<void> _showProfileSettings() async {
@@ -13831,16 +15123,21 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
     final location = _selectedArea!;
     final units = int.parse(_unitsController.text.trim());
     final address = _addressController.text.trim();
+    final unitRents = await showUnitRentEntryDialog(
+      context,
+      unitCount: units,
+    );
+    if (unitRents == null || !mounted) return;
 
     setState(() {
       _isSaving = true;
     });
 
     try {
-      final inserted = await OpenNestStore.supabase
-          .from('properties')
-          .insert({
-            'owner_id': user.id,
+      final insertedResponse = await OpenNestStore.supabase.rpc(
+        'create_owner_property_with_units',
+        params: {
+          'p_property': {
             'name': propertyName,
             'county': _selectedCounty!,
             'subcounty': _selectedSubcounty!,
@@ -13854,31 +15151,20 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
             'mpesa_paybill_number': '',
             'mpesa_account_number': '',
             'payments_enabled': false,
-          })
-          .select()
-          .single();
+          },
+          'p_unit_rents': unitRents,
+        },
+      );
+      if (insertedResponse is! Map) {
+        throw Exception('JUMAA did not return the created property.');
+      }
+      final inserted = Map<String, dynamic>.from(insertedResponse);
+      final propertyId = inserted['id']?.toString() ?? '';
+      if (propertyId.isEmpty) {
+        throw Exception('The new property ID was not returned.');
+      }
 
       await OpenNestStore.loadOwnerPropertiesFromSupabase();
-
-      final propertyId = inserted['id']?.toString() ?? '';
-
-      if (propertyId.isNotEmpty) {
-        for (int i = 1; i <= units; i++) {
-          OpenNestStore.ownerApartments.add(
-            Apartment(
-              id: '${propertyId}_unit_$i',
-              propertyId: propertyId,
-              propertyName: propertyName,
-              number: i.toString(),
-              type: 'Apartment',
-              rent: '0',
-              status: 'Vacant',
-              location: location,
-              description: '',
-            ),
-          );
-        }
-      }
 
       if (!mounted) return;
 
@@ -14228,6 +15514,9 @@ class _RegisterApartmentPageState extends State<RegisterApartmentPage> {
   String? _selectedCounty;
   String? _selectedSubcounty;
   String? _selectedArea;
+  double? _latitude;
+  double? _longitude;
+  bool _isGettingLocation = false;
 
   static const Map<String, Map<String, List<String>>> _kenyaLocations = {
     'Baringo': {
@@ -14654,6 +15943,67 @@ class _RegisterApartmentPageState extends State<RegisterApartmentPage> {
     return _kenyaLocations[_selectedCounty!]![_selectedSubcounty!] ?? [];
   }
 
+  Future<void> _capturePropertyLocation() async {
+    if (_isGettingLocation) return;
+    setState(() => _isGettingLocation = true);
+
+    try {
+      if (!await Geolocator.isLocationServiceEnabled()) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Turn on GPS/location services and try again.')),
+        );
+        return;
+      }
+
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await JumaaPermissionService.instance.requestLocation();
+      }
+
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              permission == LocationPermission.deniedForever
+                  ? 'Location permission is blocked. Enable it in app settings.'
+                  : 'Location permission is needed to save the apartment pin.',
+            ),
+            action: permission == LocationPermission.deniedForever
+                ? SnackBarAction(
+                    label: 'Settings',
+                    onPressed: () => JumaaPermissionService.instance.openSettings(),
+                  )
+                : null,
+          ),
+        );
+        return;
+      }
+
+      final position = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(accuracy: LocationAccuracy.high),
+      );
+
+      if (!mounted) return;
+      setState(() {
+        _latitude = position.latitude;
+        _longitude = position.longitude;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Apartment GPS location captured.')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not capture apartment location: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _isGettingLocation = false);
+    }
+  }
+
   bool _obscurePassword = true;
   bool _isCreating = false;
   bool _acceptedTerms = false;
@@ -14694,6 +16044,18 @@ class _RegisterApartmentPageState extends State<RegisterApartmentPage> {
     final propertyName = _propertyNameController.text.trim();
     final location = _selectedArea!;
     final address = _addressController.text.trim();
+    final numberOfUnits = int.tryParse(_unitsController.text.trim()) ?? 0;
+    if (numberOfUnits < 1 || numberOfUnits > 500) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Enter between 1 and 500 units.')),
+      );
+      return;
+    }
+    final unitRents = await showUnitRentEntryDialog(
+      context,
+      unitCount: numberOfUnits,
+    );
+    if (unitRents == null || !mounted) return;
 
     setState(() {
       _isCreating = true;
@@ -14762,52 +16124,40 @@ class _RegisterApartmentPageState extends State<RegisterApartmentPage> {
       // ----------------------------------------------------------
       debugPrint('PROPERTY INSERT: START');
 
-      final insertedProperty = await OpenNestStore.supabase
-          .from('properties')
-          .insert({
-            'owner_id': user.id,
+      final insertedPropertyResponse = await OpenNestStore.supabase.rpc(
+        'create_owner_property_with_units',
+        params: {
+          'p_property': {
             'name': propertyName,
             'county': _selectedCounty!,
             'subcounty': _selectedSubcounty!,
             'location': location,
             'address': address,
+            'latitude': _latitude,
+            'longitude': _longitude,
             'description': '',
             'payment_method': 'till',
             'mpesa_till_number': '',
             'mpesa_paybill_number': '',
             'mpesa_account_number': '',
             'payments_enabled': false,
-          })
-          .select()
-          .single();
+          },
+          'p_unit_rents': unitRents,
+        },
+      );
+      if (insertedPropertyResponse is! Map) {
+        throw Exception('JUMAA did not return the created property.');
+      }
+      final insertedProperty =
+          Map<String, dynamic>.from(insertedPropertyResponse);
+      final propertyId = insertedProperty['id']?.toString() ?? '';
+      if (propertyId.isEmpty) {
+        throw Exception('The new property ID was not returned.');
+      }
 
       debugPrint('PROPERTY INSERT: SUCCESS');
       debugPrint('PROPERTY INSERT RESULT: $insertedProperty');
-
-      debugPrint('REGISTRATION STEP 3: Property created');
-
-      // ----------------------------------------------------------
-      // 4. Create the requested units in Supabase.
-      // ----------------------------------------------------------
-      final numberOfUnits = int.tryParse(_unitsController.text.trim()) ?? 0;
-
-      final propertyId = insertedProperty['id']?.toString() ?? '';
-
-      if (propertyId.isNotEmpty && numberOfUnits > 0) {
-        final unitRows = List.generate(
-          numberOfUnits,
-          (index) => {
-            'property_id': propertyId,
-            'unit_number': '${index + 1}',
-            'unit_type': 'Apartment',
-            'description': '',
-            'monthly_rent': 0,
-            'status': 'vacant',
-          },
-        );
-
-        await OpenNestStore.supabase.from('units').insert(unitRows);
-      }
+      debugPrint('REGISTRATION STEP 3: Property and units created');
 
       // ----------------------------------------------------------
       // 5. Keep the existing local owner system working.
@@ -14817,7 +16167,6 @@ class _RegisterApartmentPageState extends State<RegisterApartmentPage> {
         fullName: ownerName,
         email: email,
         phone: phone,
-        password: password,
         propertyName: propertyName,
         location: location,
         units: _unitsController.text.trim(),
@@ -14909,10 +16258,59 @@ class _RegisterApartmentPageState extends State<RegisterApartmentPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.black,
+    final lightTheme = ThemeData(
+      useMaterial3: true,
+      brightness: Brightness.light,
+      applyElevationOverlayColor: false,
+      colorScheme: ColorScheme.fromSeed(
+        seedColor: const Color(0xFF0B3D2E),
+        brightness: Brightness.light,
+        surface: Colors.white,
+      ),
+      scaffoldBackgroundColor: Colors.white,
+      canvasColor: Colors.white,
+      cardColor: Colors.white,
+      appBarTheme: const AppBarTheme(
+        backgroundColor: Colors.white,
+        foregroundColor: Color(0xFF0B3D2E),
+        elevation: 0,
+        surfaceTintColor: Colors.transparent,
+      ),
+      inputDecorationTheme: InputDecorationTheme(
+        filled: true,
+        fillColor: const Color(0xFFF5F8F6),
+        labelStyle: const TextStyle(color: Color(0xFF52615A)),
+        hintStyle: const TextStyle(color: Color(0xFF7A8580)),
+        prefixIconColor: const Color(0xFF0B3D2E),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(16),
+          borderSide: const BorderSide(color: Color(0xFFDCE5DF)),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(16),
+          borderSide: const BorderSide(color: Color(0xFFDCE5DF)),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(16),
+          borderSide: const BorderSide(color: Color(0xFF0B3D2E), width: 1.5),
+        ),
+      ),
+      dropdownMenuTheme: const DropdownMenuThemeData(
+        textStyle: TextStyle(color: Color(0xFF17211D)),
+        menuStyle: MenuStyle(
+          backgroundColor: WidgetStatePropertyAll(Colors.white),
+        ),
+      ),
+    );
+
+    return MediaQuery(
+      data: MediaQuery.of(context).copyWith(platformBrightness: Brightness.light),
+      child: Theme(
+        data: lightTheme,
+        child: Scaffold(
+          backgroundColor: Colors.white,
       appBar: AppBar(
-        backgroundColor: Colors.transparent,
+        backgroundColor: Colors.white,
         elevation: 0,
         foregroundColor: const Color(0xFF0B3D2E),
         title: const Text(
@@ -14995,6 +16393,9 @@ class _RegisterApartmentPageState extends State<RegisterApartmentPage> {
               validator: (value) {
                 if (value == null || value.trim().isEmpty) {
                   return 'Enter your phone number';
+                }
+                if (!_isValidKenyanMobileNumber(value)) {
+                  return 'Enter a valid Kenyan mobile number, e.g. 0712345678 or +254712345678.';
                 }
                 return null;
               },
@@ -15308,6 +16709,33 @@ class _RegisterApartmentPageState extends State<RegisterApartmentPage> {
               },
             ),
 
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              onPressed: _isGettingLocation ? null : _capturePropertyLocation,
+              icon: _isGettingLocation
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.my_location_rounded),
+              label: Text(
+                _isGettingLocation
+                    ? 'Capturing apartment GPS...'
+                    : _latitude == null
+                        ? 'Pin apartment location with GPS'
+                        : 'Apartment GPS captured • Update pin',
+              ),
+            ),
+            if (_latitude != null && _longitude != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  'Map pin: ${_latitude!.toStringAsFixed(6)}, ${_longitude!.toStringAsFixed(6)}',
+                  style: const TextStyle(fontSize: 12, color: Color(0xFF0B3D2E)),
+                ),
+              ),
+
             const SizedBox(height: 18),
 
             // Information card
@@ -15378,6 +16806,8 @@ class _RegisterApartmentPageState extends State<RegisterApartmentPage> {
           ],
         ),
       ),
+        ),
+      ),
     );
   }
 
@@ -15400,36 +16830,36 @@ class _RegisterApartmentPageState extends State<RegisterApartmentPage> {
         keyboardType: keyboardType,
         obscureText: obscureText,
         maxLines: obscureText ? 1 : maxLines,
-        style: const TextStyle(color: Colors.white, fontSize: 15),
-        cursorColor: const Color(0xFF39B982),
+        style: const TextStyle(color: Color(0xFF17211D), fontSize: 15),
+        cursorColor: const Color(0xFF0B3D2E),
         decoration: InputDecoration(
           labelText: label,
           hintText: hint,
-          labelStyle: const TextStyle(color: Colors.white70),
+          labelStyle: const TextStyle(color: Colors.black54),
           floatingLabelStyle: const TextStyle(
-            color: Color(0xFF39B982),
+            color: Color(0xFF0B3D2E),
             fontWeight: FontWeight.w600,
           ),
-          hintStyle: const TextStyle(color: Colors.white38),
-          prefixIcon: Icon(icon, color: Colors.white70),
+          hintStyle: const TextStyle(color: Colors.black38),
+          prefixIcon: Icon(icon, color: Color(0xFF0B3D2E)),
           suffixIcon: suffixIcon,
           filled: true,
-          fillColor: const Color(0xFF171717),
+          fillColor: const Color(0xFFF5F8F6),
           contentPadding: const EdgeInsets.symmetric(
             horizontal: 18,
             vertical: 17,
           ),
           border: OutlineInputBorder(
             borderRadius: BorderRadius.circular(16),
-            borderSide: const BorderSide(color: Colors.white12),
+            borderSide: const BorderSide(color: Color(0xFFDCE5DF)),
           ),
           enabledBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(16),
-            borderSide: const BorderSide(color: Colors.white12),
+            borderSide: const BorderSide(color: Color(0xFFDCE5DF)),
           ),
           focusedBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(16),
-            borderSide: const BorderSide(color: Color(0xFF39B982), width: 1.5),
+            borderSide: const BorderSide(color: Color(0xFF0B3D2E), width: 1.5),
           ),
         ),
       ),
@@ -15443,10 +16873,12 @@ class _RegisterApartmentPageState extends State<RegisterApartmentPage> {
 class _PropertyImageCarousel extends StatefulWidget {
   final List<String> images;
   final Widget placeholder;
+  final double height;
 
   const _PropertyImageCarousel({
     required this.images,
     required this.placeholder,
+    this.height = 220,
   });
 
   @override
@@ -15512,7 +16944,7 @@ class _PropertyImageCarouselState extends State<_PropertyImageCarousel> {
   @override
   Widget build(BuildContext context) {
     return SizedBox(
-      height: 220,
+      height: widget.height,
       width: double.infinity,
       child: ClipRRect(
         borderRadius: BorderRadius.circular(18),
@@ -15793,82 +17225,6 @@ class _PublicPropertyRoutePageState extends State<PublicPropertyRoutePage> {
     return '${distance.round()} m';
   }
 
-  Future<void> _openPropertyAreaInMaps() async {
-    final property = widget.property;
-    final position = _currentPosition;
-
-    final parts = [
-      property.address,
-      property.location,
-      property.subcounty,
-      property.county,
-    ].where((value) => value.trim().isNotEmpty).toList();
-
-    if (parts.isEmpty) {
-      if (!mounted) return;
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('No property area information is available.'),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
-
-      return;
-    }
-
-    final destination = Uri.encodeComponent(parts.join(', '));
-
-    // When JUMAA has the user's GPS, open Google Maps directions
-    // from the user's current position to the property's general area.
-    if (position != null) {
-      final origin = '${position.latitude},${position.longitude}';
-
-      final mapsUrl = Uri.parse(
-        'https://www.google.com/maps/dir/?api=1'
-        '&origin=$origin'
-        '&destination=$destination'
-        '&travelmode=driving',
-      );
-
-      final launched = await launchUrl(
-        mapsUrl,
-        mode: LaunchMode.externalApplication,
-      );
-
-      if (!launched && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Could not open Google Maps.'),
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
-      }
-
-      return;
-    }
-
-    // If the user has not granted location access, fall back to
-    // searching for the property's general area.
-    final mapsUrl = Uri.parse(
-      'https://www.google.com/maps/search/?api=1&query=$destination',
-    );
-
-    final launched = await launchUrl(
-      mapsUrl,
-      mode: LaunchMode.externalApplication,
-    );
-
-    if (!launched && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Could not open Google Maps.'),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
-    }
-  }
-
   Future<void> _openGoogleMaps() async {
     final property = widget.property;
     final position = _currentPosition;
@@ -15878,10 +17234,15 @@ class _PublicPropertyRoutePageState extends State<PublicPropertyRoutePage> {
     // ----------------------------------------------------------
     // EXACT PROPERTY GPS AVAILABLE
     // ----------------------------------------------------------
-    if (position != null && latitude != null && longitude != null) {
+    if (latitude != null && longitude != null) {
+      // If JUMAA location permission is unavailable, let Google Maps use
+      // the device's own current location as the route origin.
+      final origin = position == null
+          ? ''
+          : '&origin=${position.latitude},${position.longitude}';
       final mapsUrl = Uri.parse(
         'https://www.google.com/maps/dir/?api=1'
-        '&origin=${position.latitude},${position.longitude}'
+        '$origin'
         '&destination=$latitude,$longitude'
         '&travelmode=driving',
       );
@@ -15957,8 +17318,9 @@ class _PublicPropertyRoutePageState extends State<PublicPropertyRoutePage> {
     } else {
       // No user GPS available — search for the property area.
       mapsUrl = Uri.parse(
-        'https://www.google.com/maps/search/?api=1'
-        '&query=$destination',
+        'https://www.google.com/maps/dir/?api=1'
+        '&destination=$destination'
+        '&travelmode=driving',
       );
     }
 
@@ -16145,10 +17507,12 @@ class _PublicPropertyRoutePageState extends State<PublicPropertyRoutePage> {
                                   ),
                                 ),
                                 const SizedBox(width: 14),
-                                const Expanded(
+                                Expanded(
                                   child: Text(
-                                    'Property Area',
-                                    style: TextStyle(
+                                    property.latitude != null && property.longitude != null
+                                        ? 'Apartment GPS pin'
+                                        : 'Property Area',
+                                    style: const TextStyle(
                                       fontSize: 19,
                                       fontWeight: FontWeight.w900,
                                     ),
@@ -16194,10 +17558,11 @@ class _PublicPropertyRoutePageState extends State<PublicPropertyRoutePage> {
                                 color: Colors.orange.withValues(alpha: 0.08),
                                 borderRadius: BorderRadius.circular(14),
                               ),
-                              child: const Text(
-                                'This is the general area provided for this property. '
-                                'An exact GPS location has not been provided by the property owner.',
-                                style: TextStyle(fontSize: 14, height: 1.5),
+                              child: Text(
+                                property.latitude != null && property.longitude != null
+                                    ? 'The apartment has an exact GPS pin. JUMAA could not read your current location; Google Maps can use your device location to create directions.'
+                                    : 'The property has no exact GPS pin. Google Maps will route to the supplied address or general area.',
+                                style: const TextStyle(fontSize: 14, height: 1.5),
                               ),
                             ),
 
@@ -16206,9 +17571,13 @@ class _PublicPropertyRoutePageState extends State<PublicPropertyRoutePage> {
                             SizedBox(
                               width: double.infinity,
                               child: FilledButton.icon(
-                                onPressed: _openPropertyAreaInMaps,
-                                icon: const Icon(Icons.map_rounded),
-                                label: const Text('OPEN AREA IN MAPS'),
+                                onPressed: _openGoogleMaps,
+                                icon: const Icon(Icons.directions_rounded),
+                                label: Text(
+                                  property.latitude != null && property.longitude != null
+                                      ? 'GET DIRECTIONS IN MAPS'
+                                      : 'ROUTE TO PROPERTY AREA',
+                                ),
                               ),
                             ),
 
@@ -16410,6 +17779,7 @@ class _PublicUserPageState extends State<PublicUserPage> {
 
   String _search = '';
   bool _loadingApartments = true;
+  bool _accountActionBusy = false;
   String? _loadError;
 
   String? _selectedCounty;
@@ -16442,6 +17812,41 @@ class _PublicUserPageState extends State<PublicUserPage> {
 
     // Refresh marketplace data in the background.
     _loadApartmentsInBackground();
+  }
+
+  Future<void> _handleAccountAction() async {
+    final user = OpenNestStore.supabase.auth.currentUser;
+    if (user == null) {
+      unawaited(
+        Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => const JUMAALoginPage()),
+        ),
+      );
+      return;
+    }
+
+    if (_accountActionBusy) return;
+    setState(() => _accountActionBusy = true);
+
+    try {
+      await OpenNestStore.supabase.auth.signOut();
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('jumaa_logged_in');
+      await prefs.remove('jumaa_logged_in_email');
+      await prefs.remove('jumaa_logged_in_role');
+
+      if (mounted) {
+        setState(() {});
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not sign out: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _accountActionBusy = false);
+    }
   }
 
   Future<void> _loadApartmentsInBackground() async {
@@ -17083,299 +18488,269 @@ class _PublicUserPageState extends State<PublicUserPage> {
           'Find an Apartment',
           style: TextStyle(fontWeight: FontWeight.bold),
         ),
+        actions: [
+          TextButton.icon(
+            onPressed: _accountActionBusy ? null : _handleAccountAction,
+            icon: _accountActionBusy
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : Icon(
+                    OpenNestStore.supabase.auth.currentUser == null
+                        ? Icons.login_rounded
+                        : Icons.logout_rounded,
+                  ),
+            label: Text(
+              OpenNestStore.supabase.auth.currentUser == null
+                  ? 'Sign in'
+                  : 'Sign out',
+            ),
+          ),
+          const SizedBox(width: 8),
+        ],
       ),
-      body: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Find your next home',
-              style: TextStyle(
-                fontSize: 28,
-                fontWeight: FontWeight.w800,
-                color: Color(0xFF0B3D2E),
-              ),
-            ),
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          final crossAxisCount = constraints.maxWidth < 850
+              ? 2
+              : constraints.maxWidth < 1200
+                  ? 3
+                  : 4;
 
-            const SizedBox(height: 8),
-
-            const Text(
-              'Search apartments and connect with landlords.',
-              style: TextStyle(color: Colors.black54, height: 1.4),
-            ),
-
-            const SizedBox(height: 24),
-
-            TextField(
-              controller: _searchController,
-              decoration: InputDecoration(
-                hintText: 'Search by apartment, type or rent...',
-                prefixIcon: const Icon(Icons.search),
-                suffixIcon: _search.isNotEmpty
-                    ? IconButton(
-                        icon: const Icon(Icons.clear),
-                        onPressed: () {
-                          _searchController.clear();
-                        },
-                      )
-                    : null,
-                filled: true,
-                fillColor: Colors.white,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(18),
-                  borderSide: BorderSide.none,
-                ),
-              ),
-            ),
-
-            const SizedBox(height: 14),
-
-            Row(
-              children: [
-                Expanded(
-                  child: Container(
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(18),
-                      boxShadow: [
-                        BoxShadow(
-                          color: const Color(0xFF0B3D2E)
-                              .withValues(alpha: 0.16),
-                          blurRadius: 14,
-                          offset: const Offset(0, 6),
-                        ),
-                      ],
-                    ),
-                    child: Material(
-                      color: Colors.transparent,
-                      borderRadius: BorderRadius.circular(18),
-                      child: InkWell(
-                        onTap: _openMarketplaceFilters,
-                        borderRadius: BorderRadius.circular(18),
-                        child: Ink(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 14,
-                          ),
-                          decoration: BoxDecoration(
-                            gradient: _hasMarketplaceFilters
-                                ? const LinearGradient(
-                                    colors: [
-                                      Color(0xFF2563EB),
-                                      Color(0xFF7C3AED),
-                                      Color(0xFFDB2777),
-                                    ],
-                                    begin: Alignment.centerLeft,
-                                    end: Alignment.centerRight,
-                                  )
-                                : const LinearGradient(
-                                    colors: [
-                                      Color(0xFF2563EB),
-                                      Color(0xFF4F46E5),
-                                      Color(0xFF9333EA),
-                                    ],
-                                    begin: Alignment.centerLeft,
-                                    end: Alignment.centerRight,
-                                  ),
-                            borderRadius: BorderRadius.circular(18),
-                            border: Border.all(
-                              color: Colors.white.withValues(alpha: 0.12),
-                            ),
-                          ),
-                          child: Row(
-                            children: [
-                              Container(
-                                width: 42,
-                                height: 42,
-                                decoration: BoxDecoration(
-                                  color: _hasMarketplaceFilters
-                                      ? Colors.white.withValues(alpha: 0.16)
-                                      : const Color(0xFF0B3D2E)
-                                            .withValues(alpha: 0.09),
-                                  borderRadius: BorderRadius.circular(13),
-                                ),
-                                child: Icon(
-                                  Icons.tune_rounded,
-                                  color: Colors.white,
-                                  size: 23,
-                                ),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      _hasMarketplaceFilters
-                                          ? 'FILTERS ACTIVE'
-                                          : 'FILTER APARTMENTS',
-                                      style: TextStyle(
-                                        fontSize: 15,
-                                        fontWeight: FontWeight.w900,
-                                        letterSpacing: 0.3,
-                                        color: Colors.white,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 3),
-                                    Text(
-                                      _hasMarketplaceFilters
-                                          ? 'Tap to change your filters'
-                                          : 'Find apartments that match you',
-                                      style: TextStyle(
-                                        fontSize: 11.5,
-                                        fontWeight: FontWeight.w500,
-                                        color: _hasMarketplaceFilters
-                                            ? Colors.white.withValues(
-                                                alpha: 0.82,
-                                              )
-                                            : Colors.black54,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              Container(
-                                padding: const EdgeInsets.all(8),
-                                decoration: BoxDecoration(
-                                  color: _hasMarketplaceFilters
-                                      ? Colors.white.withValues(alpha: 0.14)
-                                      : const Color(0xFF0B3D2E)
-                                            .withValues(alpha: 0.07),
-                                  shape: BoxShape.circle,
-                                ),
-                                child: Icon(
-                                  Icons.arrow_forward_ios_rounded,
-                                  size: 15,
-                                  color: Colors.white,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-                if (_hasMarketplaceFilters) ...[
-                  const SizedBox(width: 10),
-                  Material(
-                    color: Colors.transparent,
-                    child: InkWell(
-                      onTap: _clearMarketplaceFilters,
-                      borderRadius: BorderRadius.circular(16),
-                      child: Ink(
-                        width: 52,
-                        height: 70,
-                        decoration: BoxDecoration(
-                          color: Colors.red.withValues(alpha: 0.07),
-                          borderRadius: BorderRadius.circular(16),
-                          border: Border.all(
-                            color: Colors.red.withValues(alpha: 0.18),
-                          ),
-                        ),
-                        child: const Icon(
-                          Icons.close_rounded,
-                          color: Colors.red,
-                          size: 23,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ],
-            ),
-
-            const SizedBox(height: 14),
-
-            Text(
-              '${properties.length} propert${properties.length == 1 ? 'y' : 'ies'} found',
-              style: const TextStyle(fontWeight: FontWeight.w600),
-            ),
-
-            const SizedBox(height: 12),
-
-            Expanded(
-              child: _loadingApartments
-                  ? const Center(
-                      child: CircularProgressIndicator(
+          return CustomScrollView(
+            slivers: [
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(16, 18, 16, 10),
+                sliver: SliverList(
+                  delegate: SliverChildListDelegate([
+                    const Text(
+                      'Find your next home',
+                      style: TextStyle(
+                        fontSize: 27,
+                        fontWeight: FontWeight.w800,
                         color: Color(0xFF0B3D2E),
                       ),
-                    )
-                  : _loadError != null
-                  ? Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(24),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(
-                              Icons.error_outline,
-                              size: 60,
-                              color: Colors.red.shade300,
-                            ),
-                            const SizedBox(height: 12),
-                            const Text(
-                              'Could not load apartments',
-                              style: TextStyle(
-                                fontSize: 18,
-                                fontWeight: FontWeight.bold,
+                    ),
+                    const SizedBox(height: 6),
+                    const Text(
+                      'Search apartments and connect with landlords.',
+                      style: TextStyle(color: Colors.black54, height: 1.4),
+                    ),
+                    const SizedBox(height: 18),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _searchController,
+                            textInputAction: TextInputAction.search,
+                            decoration: InputDecoration(
+                              hintText: 'Search apartments...',
+                              prefixIcon: const Icon(Icons.search_rounded),
+                              suffixIcon: _search.isNotEmpty
+                                  ? IconButton(
+                                      tooltip: 'Clear search',
+                                      icon: const Icon(Icons.close_rounded),
+                                      onPressed: _searchController.clear,
+                                    )
+                                  : null,
+                              filled: true,
+                              fillColor: Colors.white,
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 13,
+                              ),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(15),
+                                borderSide: const BorderSide(
+                                  color: Color(0xFFDCE5DF),
+                                ),
+                              ),
+                              enabledBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(15),
+                                borderSide: const BorderSide(
+                                  color: Color(0xFFDCE5DF),
+                                ),
+                              ),
+                              focusedBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(15),
+                                borderSide: const BorderSide(
+                                  color: Color(0xFF0B3D2E),
+                                  width: 1.5,
+                                ),
                               ),
                             ),
-                            const SizedBox(height: 8),
-                            Text(
-                              _loadError!,
-                              textAlign: TextAlign.center,
-                              style: const TextStyle(color: Colors.black54),
-                            ),
-                            const SizedBox(height: 16),
-                            ElevatedButton.icon(
-                              onPressed: _loadApartmentsInBackground,
-                              icon: const Icon(Icons.refresh),
-                              label: const Text('Retry'),
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: const Color(0xFF0B3D2E),
-                                foregroundColor: Colors.white,
-                              ),
-                            ),
-                          ],
+                          ),
                         ),
+                        const SizedBox(width: 9),
+                        Material(
+                          color: _hasMarketplaceFilters
+                              ? const Color(0xFF0B3D2E)
+                              : const Color(0xFFEAF2ED),
+                          borderRadius: BorderRadius.circular(15),
+                          child: InkWell(
+                            onTap: _openMarketplaceFilters,
+                            borderRadius: BorderRadius.circular(15),
+                            child: SizedBox(
+                              width: 52,
+                              height: 52,
+                              child: Stack(
+                                alignment: Alignment.center,
+                                children: [
+                                  Icon(
+                                    Icons.tune_rounded,
+                                    color: _hasMarketplaceFilters
+                                        ? Colors.white
+                                        : const Color(0xFF0B3D2E),
+                                    size: 24,
+                                  ),
+                                  if (_hasMarketplaceFilters)
+                                    Positioned(
+                                      top: 9,
+                                      right: 9,
+                                      child: Container(
+                                        width: 7,
+                                        height: 7,
+                                        decoration: const BoxDecoration(
+                                          color: Color(0xFF72D6A6),
+                                          shape: BoxShape.circle,
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                        if (_hasMarketplaceFilters) ...[
+                          const SizedBox(width: 5),
+                          IconButton(
+                            tooltip: 'Clear filters',
+                            onPressed: _clearMarketplaceFilters,
+                            icon: const Icon(
+                              Icons.filter_alt_off_rounded,
+                              color: Colors.red,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    Text(
+                      '${properties.length} propert${properties.length == 1 ? 'y' : 'ies'} found',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF34443B),
                       ),
-                    )
-                  : properties.isEmpty
-                  ? Center(
+                    ),
+                  ]),
+                ),
+              ),
+              if (_loadingApartments)
+                const SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: Center(
+                    child: CircularProgressIndicator(
+                      color: Color(0xFF0B3D2E),
+                    ),
+                  ),
+                )
+              else if (_loadError != null)
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
                       child: Column(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
                           Icon(
-                            Icons.home_work_outlined,
-                            size: 70,
-                            color: Colors.grey.shade400,
+                            Icons.error_outline,
+                            size: 56,
+                            color: Colors.red.shade300,
                           ),
-                          const SizedBox(height: 15),
+                          const SizedBox(height: 12),
                           const Text(
-                            'No apartments found',
+                            'Could not load apartments',
                             style: TextStyle(
                               fontSize: 18,
                               fontWeight: FontWeight.bold,
                             ),
                           ),
-                          const SizedBox(height: 6),
-                          const Text(
-                            'Try another search.',
-                            style: TextStyle(color: Colors.black54),
+                          const SizedBox(height: 8),
+                          Text(
+                            _loadError!,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(color: Colors.black54),
+                          ),
+                          const SizedBox(height: 16),
+                          ElevatedButton.icon(
+                            onPressed: _loadApartmentsInBackground,
+                            icon: const Icon(Icons.refresh),
+                            label: const Text('Retry'),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFF0B3D2E),
+                              foregroundColor: Colors.white,
+                            ),
                           ),
                         ],
                       ),
-                    )
-                  : ListView.builder(
-                      itemCount: properties.length,
-                      itemBuilder: (context, index) {
-                        return _propertyCard(properties[index]);
-                      },
                     ),
-            ),
-          ],
-        ),
+                  ),
+                )
+              else if (properties.isEmpty)
+                const SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: Center(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(
+                          Icons.home_work_outlined,
+                          size: 64,
+                          color: Colors.black26,
+                        ),
+                        SizedBox(height: 14),
+                        Text(
+                          'No apartments found',
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        SizedBox(height: 6),
+                        Text(
+                          'Try another search or filter.',
+                          style: TextStyle(color: Colors.black54),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              else
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+                  sliver: SliverGrid(
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: crossAxisCount,
+                      crossAxisSpacing: 12,
+                      mainAxisSpacing: 12,
+                      childAspectRatio: constraints.maxWidth < 850
+                          ? 0.66
+                          : constraints.maxWidth < 1200
+                              ? 0.72
+                              : 0.78,
+                    ),
+                    delegate: SliverChildBuilderDelegate(
+                      (context, index) => _propertyCard(properties[index]),
+                      childCount: properties.length,
+                    ),
+                  ),
+                ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -17492,14 +18867,182 @@ class _PublicUserPageState extends State<PublicUserPage> {
 
   Widget _propertyCard(_PublicPropertyListing listing) {
     final property = listing.property;
-
+    final compact = MediaQuery.sizeOf(context).width < 850;
     final images = <String>[
       ...property.imagePaths,
       ...listing.vacantUnits.expand((unit) => unit.imagePaths),
     ].where((image) => image.trim().isNotEmpty).toSet().toList();
 
+    final photo = _PropertyImageCarousel(
+      images: images,
+      height: compact ? 126 : 220,
+      placeholder: Container(
+        color: const Color(0xFFE8F3EE),
+        child: const Center(
+          child: Icon(Icons.apartment, size: 52, color: Color(0xFF0B3D2E)),
+        ),
+      ),
+    );
+
+    if (compact) {
+      return Card(
+        margin: EdgeInsets.zero,
+        elevation: 2,
+        clipBehavior: Clip.antiAlias,
+        color: Colors.white,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(color: Colors.grey.withValues(alpha: 0.12)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SizedBox(
+              height: 126,
+              child: images.isEmpty
+                  ? Container(
+                      color: const Color(0xFFE8F3EE),
+                      child: const Center(
+                        child: Icon(Icons.apartment,
+                            size: 52, color: Color(0xFF0B3D2E)),
+                      ),
+                    )
+                  : photo,
+            ),
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(9, 8, 9, 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            property.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w800,
+                              color: Color(0xFF17211D),
+                            ),
+                          ),
+                        ),
+                        if (listing.isBoosted)
+                          const Icon(Icons.local_fire_department,
+                              size: 15, color: Colors.deepOrange),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Row(
+                      children: [
+                        const Icon(Icons.location_on_outlined,
+                            size: 13, color: Colors.black54),
+                        const SizedBox(width: 3),
+                        Expanded(
+                          child: Text(
+                            property.location.isNotEmpty
+                                ? property.location
+                                : property.address.isNotEmpty
+                                    ? property.address
+                                    : 'Location not provided',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                                fontSize: 10, color: Colors.black54),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'From KSh ${listing.lowestRent}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Color(0xFF0B3D2E),
+                        fontWeight: FontWeight.w800,
+                        fontSize: 12,
+                      ),
+                    ),
+                    const Spacer(),
+                    Row(
+                      children: [
+                        InkWell(
+                          onTap: listing.vacantUnits.isEmpty
+                              ? null
+                              : () => _togglePropertyLike(listing.vacantUnits.first),
+                          borderRadius: BorderRadius.circular(20),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 3, vertical: 4),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  listing.isLiked
+                                      ? Icons.favorite
+                                      : Icons.favorite_border,
+                                  color: listing.isLiked
+                                      ? Colors.red
+                                      : Colors.grey.shade700,
+                                  size: 17,
+                                ),
+                                const SizedBox(width: 3),
+                                Text(
+                                  '${listing.likeCount}',
+                                  style: const TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w700),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const Spacer(),
+                        SizedBox(
+                          height: 31,
+                          child: FilledButton(
+                            onPressed: () {
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (_) => PublicPropertyDetailsPage(
+                                      property: property),
+                                ),
+                              );
+                            },
+                            style: FilledButton.styleFrom(
+                              backgroundColor: const Color(0xFF0B3D2E),
+                              foregroundColor: Colors.white,
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 11),
+                              visualDensity: VisualDensity.compact,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(9),
+                              ),
+                            ),
+                            child: const Text('VIEW',
+                                style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.bold)),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     return Card(
-      margin: const EdgeInsets.only(bottom: 16),
+      margin: EdgeInsets.zero,
       elevation: 2,
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
@@ -17507,31 +19050,15 @@ class _PublicUserPageState extends State<PublicUserPage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (images.isNotEmpty)
-            _PropertyImageCarousel(
-              images: images,
-              placeholder: Container(
-                height: 190,
-                width: double.infinity,
-                color: const Color(0xFFE8F3EE),
-                child: const Icon(
-                  Icons.apartment,
-                  size: 60,
-                  color: Color(0xFF0B3D2E),
-                ),
-              ),
-            )
+            photo
           else
             Container(
               height: 190,
               width: double.infinity,
               color: const Color(0xFFE8F3EE),
-              child: const Icon(
-                Icons.apartment,
-                size: 60,
-                color: Color(0xFF0B3D2E),
-              ),
+              child: const Icon(Icons.apartment,
+                  size: 60, color: Color(0xFF0B3D2E)),
             ),
-
           Padding(
             padding: const EdgeInsets.all(16),
             child: Column(
@@ -17541,156 +19068,87 @@ class _PublicUserPageState extends State<PublicUserPage> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Expanded(
-                      child: Text(
-                        property.name,
-                        style: const TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
+                      child: Text(property.name,
+                          style: const TextStyle(
+                              fontSize: 20, fontWeight: FontWeight.bold),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis),
                     ),
-
                     if (listing.isBoosted)
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 9,
-                          vertical: 5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.orange.shade100,
-                          borderRadius: BorderRadius.circular(9),
-                        ),
-                        child: const Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.local_fire_department,
-                              size: 14,
-                              color: Colors.deepOrange,
-                            ),
-                            SizedBox(width: 3),
-                            Text(
-                              'BOOSTED',
-                              style: TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.bold,
-                                color: Colors.deepOrange,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
+                      const Icon(Icons.local_fire_department,
+                          color: Colors.deepOrange),
                   ],
                 ),
-
                 const SizedBox(height: 8),
-
                 Row(
                   children: [
-                    const Icon(
-                      Icons.location_on_outlined,
-                      size: 18,
-                      color: Colors.grey,
-                    ),
+                    const Icon(Icons.location_on_outlined,
+                        size: 18, color: Colors.grey),
                     const SizedBox(width: 5),
                     Expanded(
                       child: Text(
                         property.location.isNotEmpty
                             ? property.location
                             : property.address.isNotEmpty
-                            ? property.address
-                            : 'Location not provided',
-                        style: const TextStyle(color: Colors.black54),
+                                ? property.address
+                                : 'Location not provided',
+                        style: const TextStyle(
+                            color: Colors.black54, fontSize: 14),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
                       ),
                     ),
                   ],
                 ),
-
                 const SizedBox(height: 12),
-
                 Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
+                  spacing: 5,
+                  runSpacing: 5,
                   children: [
                     _propertyInfoChip(
                       Icons.home_work_outlined,
-                      '${listing.vacantCount} vacant '
-                      '${listing.vacantCount == 1 ? 'unit' : 'units'}',
+                      '${listing.vacantCount} vacant ${listing.vacantCount == 1 ? 'unit' : 'units'}',
                     ),
                     _propertyInfoChip(
-                      Icons.payments_outlined,
-                      'From KSh ${listing.lowestRent}',
-                    ),
+                        Icons.payments_outlined,
+                        'From KSh ${listing.lowestRent}'),
                   ],
                 ),
-
                 if (listing.unitTypes.isNotEmpty) ...[
                   const SizedBox(height: 10),
-                  Text(
-                    listing.unitTypes.join(' • '),
-                    style: const TextStyle(color: Colors.black54, fontSize: 13),
-                  ),
+                  Text(listing.unitTypes.join(' • '),
+                      style: const TextStyle(
+                          color: Colors.black54, fontSize: 13)),
                 ],
-
                 if (property.description.trim().isNotEmpty) ...[
                   const SizedBox(height: 10),
-                  Text(
-                    property.description,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: Colors.black54, height: 1.35),
-                  ),
+                  Text(property.description,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                          color: Colors.black54, height: 1.35)),
                 ],
-
                 const SizedBox(height: 14),
-
                 Row(
                   children: [
                     InkWell(
                       onTap: listing.vacantUnits.isEmpty
                           ? null
-                          : () =>
-                                _togglePropertyLike(listing.vacantUnits.first),
+                          : () => _togglePropertyLike(listing.vacantUnits.first),
                       borderRadius: BorderRadius.circular(22),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 8,
-                        ),
-                        decoration: BoxDecoration(
-                          color: listing.isLiked
-                              ? Colors.red.withValues(alpha: 0.10)
-                              : Colors.grey.withValues(alpha: 0.08),
-                          borderRadius: BorderRadius.circular(22),
-                          border: Border.all(
-                            color: listing.isLiked
-                                ? Colors.red.withValues(alpha: 0.35)
-                                : Colors.grey.withValues(alpha: 0.25),
-                          ),
-                        ),
+                      child: Padding(
+                        padding: const EdgeInsets.all(8),
                         child: Row(
-                          mainAxisSize: MainAxisSize.min,
                           children: [
                             Icon(
-                              listing.isLiked
-                                  ? Icons.favorite
-                                  : Icons.favorite_border,
-                              size: 21,
-                              color: listing.isLiked
-                                  ? Colors.red
-                                  : Colors.grey.shade700,
-                            ),
-                            const SizedBox(width: 7),
-                            Text(
-                              '${listing.likeCount} '
-                              '${listing.likeCount == 1 ? 'like' : 'likes'}',
-                              style: TextStyle(
-                                fontWeight: FontWeight.w700,
+                                listing.isLiked
+                                    ? Icons.favorite
+                                    : Icons.favorite_border,
                                 color: listing.isLiked
                                     ? Colors.red
-                                    : Colors.grey.shade800,
-                              ),
-                            ),
+                                    : Colors.grey.shade700),
+                            const SizedBox(width: 4),
+                            Text('${listing.likeCount} likes'),
                           ],
                         ),
                       ),
@@ -17711,9 +19169,7 @@ class _PublicUserPageState extends State<PublicUserPage> {
                     ),
                   ],
                 ),
-
                 const SizedBox(height: 10),
-
                 SizedBox(
                   width: double.infinity,
                   child: ElevatedButton.icon(
@@ -17733,8 +19189,7 @@ class _PublicUserPageState extends State<PublicUserPage> {
                       foregroundColor: Colors.white,
                       padding: const EdgeInsets.symmetric(vertical: 13),
                       shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
+                          borderRadius: BorderRadius.circular(12)),
                     ),
                   ),
                 ),
@@ -17824,12 +19279,13 @@ class _JUMAALoginPageState extends State<JUMAALoginPage> {
   }
 
   Future<void> _login() async {
-    final email = _emailController.text.trim().toLowerCase();
-    final password = _passwordController.text.trim();
+    final identifier = _emailController.text.trim();
+    // Passwords are not trimmed: leading/trailing spaces may be intentional.
+    final password = _passwordController.text;
 
-    if (email.isEmpty || password.isEmpty) {
+    if (identifier.isEmpty || password.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Enter your email and password.')),
+        const SnackBar(content: Text('Enter your email or phone number and password.')),
       );
       return;
     }
@@ -17842,12 +19298,9 @@ class _JUMAALoginPageState extends State<JUMAALoginPage> {
       // ----------------------------------------------------------
       // JUMAA LOGIN — SUPABASE AUTH
       // ----------------------------------------------------------
-      final response = await OpenNestStore.supabase.auth.signInWithPassword(
-        email: email,
-        password: password,
-      );
+      await _signInWithEmailOrPhone(identifier, password);
 
-      final user = response.user;
+      final user = OpenNestStore.supabase.auth.currentUser;
 
       if (user == null) {
         throw Exception('Supabase did not return a user.');
@@ -17873,49 +19326,29 @@ class _JUMAALoginPageState extends State<JUMAALoginPage> {
       // Owner accounts are created with role = owner.
       // Landlord accounts are created with role = landlord.
       // ----------------------------------------------------------
-      String? role = user.userMetadata?['role']
-          ?.toString()
-          .toLowerCase()
-          .trim();
+      // Read the server-owned profile before routing to any account area.
+      // Never trust the user-editable Auth metadata role as a fallback.
+      final profile = await OpenNestStore.supabase
+          .from('profiles')
+          .select('role,account_status,suspension_reason')
+          .eq('id', user.id)
+          .maybeSingle();
 
-      String accountStatus = 'active';
-      String suspensionReason = '';
-
-      debugPrint('JUMAA LOGIN: metadata role=$role');
-
-      // ----------------------------------------------------------
-      // Load the real profile from Supabase.
-      // This also gives us the account suspension state.
-      // ----------------------------------------------------------
-      try {
-        final profile = await OpenNestStore.supabase
-            .from('profiles')
-            .select('role,account_status,suspension_reason')
-            .eq('id', user.id)
-            .maybeSingle();
-
-        if (profile != null) {
-          final profileRole = profile['role']?.toString().toLowerCase().trim();
-
-          if (profileRole != null && profileRole.isNotEmpty) {
-            role = profileRole;
-          }
-
-          accountStatus =
-              profile['account_status']?.toString().toLowerCase().trim() ??
-              'active';
-
-          suspensionReason =
-              profile['suspension_reason']?.toString().trim() ?? '';
-        }
-
-        debugPrint(
-          'JUMAA LOGIN: profile role=$role '
-          'accountStatus=$accountStatus',
-        );
-      } catch (e) {
-        debugPrint('JUMAA LOGIN: Could not read profile: $e');
+      final role = profile?['role']?.toString().toLowerCase().trim();
+      if (role == null || role.isEmpty) {
+        await OpenNestStore.supabase.auth.signOut();
+        throw Exception('Your JUMAA account role is not configured. Contact support.');
       }
+
+      final accountStatus =
+          profile?['account_status']?.toString().toLowerCase().trim() ?? 'active';
+      final suspensionReason =
+          profile?['suspension_reason']?.toString().trim() ?? '';
+
+      debugPrint(
+        'JUMAA LOGIN: verified profile role=$role '
+        'accountStatus=$accountStatus',
+      );
 
       // ----------------------------------------------------------
       // BLOCK SUSPENDED ACCOUNTS.
@@ -17977,7 +19410,7 @@ class _JUMAALoginPageState extends State<JUMAALoginPage> {
         final prefs = await SharedPreferences.getInstance();
 
         await prefs.setBool('jumaa_logged_in', true);
-        await prefs.setString('jumaa_logged_in_email', email);
+        await prefs.setString('jumaa_logged_in_email', user.email ?? identifier);
         await prefs.setString('jumaa_logged_in_role', 'landlord');
 
         if (!mounted) return;
@@ -18054,7 +19487,7 @@ class _JUMAALoginPageState extends State<JUMAALoginPage> {
         final prefs = await SharedPreferences.getInstance();
 
         await prefs.setBool('jumaa_logged_in', true);
-        await prefs.setString('jumaa_logged_in_email', email);
+        await prefs.setString('jumaa_logged_in_email', user.email ?? identifier);
         await prefs.setString('jumaa_logged_in_role', 'tenant');
 
         if (!mounted) return;
@@ -18062,6 +19495,18 @@ class _JUMAALoginPageState extends State<JUMAALoginPage> {
         setState(() {
           _isLoggingIn = false;
         });
+
+        if (tenantProfile['must_reset_password'] == true) {
+          Navigator.pushReplacement(
+            context,
+            MaterialPageRoute(
+              builder: (_) => TenantResetPasswordPage(
+                tenantProfile: tenantProfile,
+              ),
+            ),
+          );
+          return;
+        }
 
         final tenantDashboard = TenantDashboardPage(
           tenantProfile: tenantProfile,
@@ -18082,7 +19527,7 @@ class _JUMAALoginPageState extends State<JUMAALoginPage> {
 
         final prefs = await SharedPreferences.getInstance();
         await prefs.setBool('jumaa_logged_in', true);
-        await prefs.setString('jumaa_logged_in_email', email);
+        await prefs.setString('jumaa_logged_in_email', user.email ?? identifier);
         await prefs.setString('jumaa_logged_in_role', 'jumaa_owner');
 
         if (!mounted) return;
@@ -18095,9 +19540,32 @@ class _JUMAALoginPageState extends State<JUMAALoginPage> {
       }
 
       // ----------------------------------------------------------
+      // PUBLIC MARKETPLACE USER LOGIN
+      //
+      // Public users can sign in to keep their account session and
+      // contact a property's assigned landlord through the marketplace.
+      // The database messaging permissions explicitly support these
+      // roles, so route them to the existing public marketplace page.
+      // ----------------------------------------------------------
+      if (role == 'user' || role == 'public' || role == 'customer') {
+        debugPrint('JUMAA LOGIN: Public marketplace user detected.');
+
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setBool('jumaa_logged_in', true);
+        await prefs.setString(
+          'jumaa_logged_in_email',
+          user.email ?? identifier,
+        );
+        await prefs.setString('jumaa_logged_in_role', role);
+
+        await _navigateAfterLogin(const PublicUserPage());
+        return;
+      }
+
+      // ----------------------------------------------------------
       // PROPERTY OWNER LOGIN
       // ----------------------------------------------------------
-      if (role == 'owner' || role == null || role.isEmpty) {
+      if (role == 'owner') {
         debugPrint('JUMAA LOGIN: Owner account detected.');
 
         await OpenNestStore.loadOwners();
@@ -18107,7 +19575,7 @@ class _JUMAALoginPageState extends State<JUMAALoginPage> {
         final prefs = await SharedPreferences.getInstance();
 
         await prefs.setBool('jumaa_logged_in', true);
-        await prefs.setString('jumaa_logged_in_email', email);
+        await prefs.setString('jumaa_logged_in_email', user.email ?? identifier);
         await prefs.setString('jumaa_logged_in_role', 'owner');
 
         if (!mounted) return;
@@ -18139,6 +19607,7 @@ class _JUMAALoginPageState extends State<JUMAALoginPage> {
         'This account is not registered as a JUMAA owner or landlord account.',
       );
     } on AuthException catch (e) {
+      await OpenNestStore.supabase.auth.signOut();
       if (!mounted) return;
 
       setState(() {
@@ -18156,6 +19625,7 @@ class _JUMAALoginPageState extends State<JUMAALoginPage> {
         ),
       );
     } catch (e) {
+      await OpenNestStore.supabase.auth.signOut();
       if (!mounted) return;
 
       setState(() {
@@ -18223,10 +19693,12 @@ class _JUMAALoginPageState extends State<JUMAALoginPage> {
 
           TextField(
             controller: _emailController,
-            keyboardType: TextInputType.emailAddress,
+            keyboardType: TextInputType.text,
+            autocorrect: false,
             style: const TextStyle(color: Colors.black, fontSize: 16),
             decoration: InputDecoration(
-              labelText: 'Email',
+              labelText: 'Email or phone number',
+              hintText: 'Enter your registered email or phone number',
               prefixIcon: const Icon(Icons.email_outlined),
               filled: true,
               fillColor: Colors.white,
@@ -18336,9 +19808,9 @@ class JUMAAPasswordResetService {
         body: jsonEncode(body),
       );
 
-      debugPrint(
-        'PASSWORD RESET: status=${response.statusCode} body=${response.body}',
-      );
+      // Never log password-reset responses: verification responses may
+      // contain short-lived reset credentials.
+      debugPrint('PASSWORD RESET: HTTP ${response.statusCode}');
 
       Map<String, dynamic> data;
 
@@ -18360,7 +19832,7 @@ class JUMAAPasswordResetService {
         'error': data['error']?.toString() ?? 'Password reset request failed.',
       };
     } catch (e) {
-      debugPrint('PASSWORD RESET ERROR: $e');
+      debugPrint('PASSWORD RESET: request could not be completed.');
 
       return {
         'success': false,
@@ -19064,23 +20536,93 @@ class _ChatListScreenState extends State<ChatListScreen> {
 
   final List<Map<String, dynamic>> _contacts = [];
   final List<Map<String, dynamic>> _conversations = [];
+  RealtimeChannel? _inboxChannel;
+  bool _refreshingInbox = false;
 
   String get _currentUserId =>
-      widget.tenantProfile?['auth_user_id']?.toString() ??
-      widget.tenantProfile?['user_id']?.toString() ??
-      OpenNestStore.supabase.auth.currentUser?.id ??
-      '';
+      OpenNestStore.supabase.auth.currentUser?.id ?? '';
 
-  String get _propertyId =>
-      widget.propertyId ??
-      widget.tenantProfile?['property_id']?.toString() ??
-      _ownerPropertyId ??
-      '';
+  String get _propertyId {
+    final suppliedPropertyId = widget.propertyId?.trim() ?? '';
+    if (suppliedPropertyId.isNotEmpty) return suppliedPropertyId;
+
+    final tenantPropertyId =
+        widget.tenantProfile?['property_id']?.toString().trim() ?? '';
+    if (tenantPropertyId.isNotEmpty) return tenantPropertyId;
+
+    return _ownerPropertyId ?? '';
+  }
 
   @override
   void initState() {
     super.initState();
-    _loadMessagingData();
+    unawaited(_initializeMessaging());
+  }
+
+  Future<void> _initializeMessaging() async {
+    await _loadMessagingData();
+    _subscribeToInboxUpdates();
+  }
+
+  void _subscribeToInboxUpdates() {
+    if (_currentUserId.isEmpty) return;
+    _inboxChannel = OpenNestStore.supabase
+        .channel('jumaa_inbox_$_currentUserId')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.insert,
+          schema: 'public',
+          table: 'messages',
+          callback: (payload) {
+            final row = payload.newRecord;
+            if (row['receiver_id']?.toString() == _currentUserId) {
+              unawaited(_markMessageDelivered(row['id']?.toString() ?? ''));
+            }
+            if (row['sender_id']?.toString() == _currentUserId ||
+                row['receiver_id']?.toString() == _currentUserId) {
+              unawaited(_refreshInbox());
+            }
+          },
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.update,
+          schema: 'public',
+          table: 'messages',
+          callback: (payload) {
+            final row = payload.newRecord;
+            if (row['sender_id']?.toString() == _currentUserId ||
+                row['receiver_id']?.toString() == _currentUserId) {
+              unawaited(_refreshInbox());
+            }
+          },
+        )
+        .subscribe();
+  }
+
+  Future<void> _markMessageDelivered(String messageId) async {
+    if (messageId.isEmpty || _currentUserId.isEmpty) return;
+    try {
+      await OpenNestStore.supabase
+          .from('messages')
+          .update({
+            'status': 'delivered',
+            'delivered_at': DateTime.now().toUtc().toIso8601String(),
+          })
+          .eq('id', messageId)
+          .eq('receiver_id', _currentUserId)
+          .eq('status', 'sent');
+    } catch (e) {
+      debugPrint('JUMAA INBOX DELIVERY RECEIPT ERROR: $e');
+    }
+  }
+
+  Future<void> _refreshInbox() async {
+    if (!mounted || _refreshingInbox) return;
+    _refreshingInbox = true;
+    try {
+      await _loadMessagingData();
+    } finally {
+      _refreshingInbox = false;
+    }
   }
 
   Future<void> _loadMessagingData() async {
@@ -19097,10 +20639,26 @@ class _ChatListScreenState extends State<ChatListScreen> {
 
       final user = OpenNestStore.supabase.auth.currentUser;
 
-      debugPrint('MESSAGING: current user = $_currentUserId');
-      debugPrint('MESSAGING: auth role = ${user?.userMetadata?['role']}');
+      if (user == null) {
+        throw Exception('Your session has expired. Please log in again.');
+      }
 
-      final role = user?.userMetadata?['role']?.toString().toLowerCase() ?? '';
+      // Database profile is authoritative. Auth user_metadata is client-editable
+      // and must never decide which messaging directory a user can see.
+      final profile = await OpenNestStore.supabase
+          .from('profiles')
+          .select('role')
+          .eq('id', user.id)
+          .maybeSingle();
+
+      final role = profile?['role']?.toString().trim().toLowerCase() ?? '';
+
+      debugPrint('MESSAGING: current user = $_currentUserId');
+      debugPrint('MESSAGING: verified database role = $role');
+
+      if (role.isEmpty) {
+        throw Exception('Your account role could not be verified.');
+      }
 
       /*
        * OWNER MESSAGING
@@ -19128,61 +20686,46 @@ class _ChatListScreenState extends State<ChatListScreen> {
         );
 
         if (properties.isNotEmpty) {
-          // The current owner dashboard is property-focused.
-          // Keep the first owned property as the default chat property.
           _ownerPropertyId = properties.first['id']?.toString();
 
-          final landlordIds = properties
-              .map((property) => property['landlord_id']?.toString() ?? '')
-              .where((id) => id.isNotEmpty)
-              .toSet()
-              .toList();
+          // Use the same database-approved contact directory as every other
+          // role so stale landlord assignments are never shown as chat targets.
+          for (final property in properties) {
+            final propertyId = property['id']?.toString() ?? '';
+            if (propertyId.isEmpty) continue;
 
-          debugPrint('OWNER MESSAGES: landlord IDs = $landlordIds');
+            final propertyName = property['name']?.toString() ?? 'Property';
+            final response = await OpenNestStore.supabase.rpc(
+              'get_messaging_contacts',
+              params: {'p_property_id': propertyId},
+            );
 
-          if (landlordIds.isNotEmpty) {
-            final landlordRows = await OpenNestStore.supabase
-                .from('landlords')
-                .select('id, full_name, email, phone')
-                .inFilter('id', landlordIds);
+            for (final row in response) {
+              final contact = Map<String, dynamic>.from(row);
+              final profileId = contact['profile_id']?.toString() ?? '';
+              final contactRole =
+                  contact['role']?.toString().trim().toLowerCase() ?? '';
 
-            for (final property in properties) {
-              final landlordId = property['landlord_id']?.toString() ?? '';
-
-              if (landlordId.isEmpty) continue;
-
-              final matchingLandlords = landlordRows.where(
-                (row) => row['id']?.toString() == landlordId,
-              );
-
-              for (final row in matchingLandlords) {
-                final propertyId = property['id']?.toString() ?? '';
-
-                final propertyName = property['name']?.toString() ?? 'Property';
-
-                final landlordName = row['full_name']?.toString() ?? 'Landlord';
-
-                _contacts.add({
-                  'id': landlordId,
-                  'profile_id': landlordId,
-                  'name': landlordName,
-                  'email': row['email']?.toString() ?? '',
-                  'phone': row['phone']?.toString() ?? '',
-                  'type': 'landlord',
-                  'unit_id': '',
-                  'tenant_id': '',
-                  'property_id': propertyId,
-                  'property_name': propertyName,
-                  'can_chat': true,
-                });
-
-                debugPrint(
-                  'OWNER MESSAGES CONTACT: '
-                  '$landlordName '
-                  '(${row['email']}) '
-                  'property=$propertyName',
-                );
+              if (profileId.isEmpty ||
+                  profileId == _currentUserId ||
+                  contactRole != 'landlord' ||
+                  contact['can_chat'] != true) {
+                continue;
               }
+
+              _contacts.add({
+                'id': profileId,
+                'profile_id': profileId,
+                'name': contact['display_name']?.toString() ?? 'Landlord',
+                'email': '',
+                'phone': '',
+                'type': 'landlord',
+                'unit_id': '',
+                'tenant_id': '',
+                'property_id': propertyId,
+                'property_name': propertyName,
+                'can_chat': true,
+              });
             }
           }
         }
@@ -19194,6 +20737,9 @@ class _ChatListScreenState extends State<ChatListScreen> {
 
         if (!mounted) return;
 
+        await _loadExistingConversations();
+
+        if (!mounted) return;
         setState(() {
           _loading = false;
         });
@@ -19283,7 +20829,13 @@ class _ChatListScreenState extends State<ChatListScreen> {
   }
 
   Future<void> _loadExistingConversations() async {
-    if (_currentUserId.isEmpty || _propertyId.isEmpty) {
+    final propertyIds = _contacts
+        .map((contact) => contact['property_id']?.toString() ?? '')
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList();
+
+    if (_currentUserId.isEmpty || propertyIds.isEmpty) {
       return;
     }
 
@@ -19308,7 +20860,7 @@ class _ChatListScreenState extends State<ChatListScreen> {
             .from('conversations')
             .select('id, property_id, unit_id, created_at')
             .eq('id', conversationId)
-            .eq('property_id', _propertyId)
+            .inFilter('property_id', propertyIds)
             .maybeSingle();
 
         if (conversation == null) {
@@ -19326,14 +20878,19 @@ class _ChatListScreenState extends State<ChatListScreen> {
             .where((id) => id != _currentUserId)
             .toList();
 
-        if (otherIds.isEmpty) {
+        // This inbox is for direct one-to-one conversations only.
+        if (otherIds.length != 1) {
           continue;
         }
 
-        final otherId = otherIds.first;
+        final otherId = otherIds.single;
 
+        final conversationPropertyId =
+            conversation['property_id']?.toString() ?? '';
         final contact = _contacts.cast<Map<String, dynamic>?>().firstWhere(
-          (item) => item?['id']?.toString() == otherId,
+          (item) =>
+              item?['id']?.toString() == otherId &&
+              item?['property_id']?.toString() == conversationPropertyId,
           orElse: () => null,
         );
 
@@ -19346,23 +20903,28 @@ class _ChatListScreenState extends State<ChatListScreen> {
           continue;
         }
 
-        final cutoff = DateTime.now().toUtc().subtract(
-          const Duration(days: 30),
-        );
-
         final latestMessage = await OpenNestStore.supabase
             .from('messages')
             .select('id, sender_id, receiver_id, message, status, created_at')
             .eq('conversation_id', conversationId)
-            .gte('created_at', cutoff.toIso8601String())
             .order('created_at', ascending: false)
             .limit(1)
             .maybeSingle();
 
+        final unreadMessages = await OpenNestStore.supabase
+            .from('messages')
+            .select('id')
+            .eq('conversation_id', conversationId)
+            .eq('receiver_id', _currentUserId)
+            .inFilter('status', ['sent', 'delivered'])
+            .limit(1);
+
         _conversations.add({
           'conversation_id': conversationId,
           'contact': contact,
+          'property_id': conversationPropertyId,
           'latest_message': latestMessage,
+          'has_unread': unreadMessages.isNotEmpty,
           'created_at': conversation['created_at'],
         });
       }
@@ -19390,20 +20952,21 @@ class _ChatListScreenState extends State<ChatListScreen> {
 
   Future<String?> _getOrCreateConversation(Map<String, dynamic> contact) async {
     final receiverId = contact['id']?.toString() ?? '';
+    final propertyId = contact['property_id']?.toString() ?? _propertyId;
 
-    if (_currentUserId.isEmpty || receiverId.isEmpty || _propertyId.isEmpty) {
+    if (_currentUserId.isEmpty || receiverId.isEmpty || propertyId.isEmpty) {
       return null;
     }
 
     debugPrint('===== CHAT RPC =====');
     debugPrint('Current user: $_currentUserId');
-    debugPrint('Property: $_propertyId');
+    debugPrint('Property: $propertyId');
     debugPrint('Receiver: $receiverId');
     debugPrint('===================');
 
     final response = await OpenNestStore.supabase.rpc(
       'get_or_create_apartment_conversation',
-      params: {'p_property_id': _propertyId, 'p_receiver_id': receiverId},
+      params: {'p_property_id': propertyId, 'p_receiver_id': receiverId},
     );
 
     final conversationId = response?.toString();
@@ -19442,7 +21005,7 @@ class _ChatListScreenState extends State<ChatListScreen> {
             conversationId: conversationId,
             currentUserId: _currentUserId,
             contact: contact,
-            propertyId: _propertyId,
+            propertyId: contact['property_id']?.toString() ?? _propertyId,
           ),
         ),
       );
@@ -19501,6 +21064,15 @@ class _ChatListScreenState extends State<ChatListScreen> {
   }
 
   @override
+  void dispose() {
+    final channel = _inboxChannel;
+    if (channel != null) {
+      unawaited(OpenNestStore.supabase.removeChannel(channel));
+    }
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Colors.white,
@@ -19547,13 +21119,17 @@ class _ChatListScreenState extends State<ChatListScreen> {
                               .firstWhere(
                                 (item) =>
                                     item?['contact']?['id']?.toString() ==
-                                    contact['id']?.toString(),
+                                        contact['id']?.toString() &&
+                                    item?['property_id']?.toString() ==
+                                        contact['property_id']?.toString(),
                                 orElse: () => null,
                               );
 
                           final latestMessage = conversation?['latest_message'];
 
                           final hasMessage = latestMessage != null;
+                          final hasUnread =
+                              conversation?['has_unread'] == true;
 
                           final canChat = contact['can_chat'] == true;
 
@@ -19567,12 +21143,19 @@ class _ChatListScreenState extends State<ChatListScreen> {
                               ? 'Owner'
                               : 'Tenant';
 
+                          final propertyName =
+                              contact['property_name']?.toString() ?? '';
+                          final latestText =
+                              latestMessage?['message']?.toString() ?? 'Message';
                           final subtitle = hasMessage
-                              ? latestMessage['message']?.toString() ??
-                                    'Message'
+                              ? propertyName.isNotEmpty
+                                  ? '$propertyName · $latestText'
+                                  : latestText
                               : canChat
-                              ? 'Tap to start chatting'
-                              : 'Messaging unavailable';
+                                  ? propertyName.isNotEmpty
+                                      ? 'Property · $propertyName'
+                                      : 'Tap to start chatting'
+                                  : 'Messaging unavailable';
 
                           return Column(
                             children: [
@@ -19665,9 +21248,24 @@ class _ChatListScreenState extends State<ChatListScreen> {
                                   ),
                                 ),
                                 trailing: canChat
-                                    ? const Icon(
-                                        Icons.chevron_right,
-                                        color: Colors.grey,
+                                    ? Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          if (hasUnread)
+                                            Container(
+                                              width: 9,
+                                              height: 9,
+                                              decoration: const BoxDecoration(
+                                                color: Color(0xFF20A464),
+                                                shape: BoxShape.circle,
+                                              ),
+                                            ),
+                                          const SizedBox(width: 8),
+                                          const Icon(
+                                            Icons.chevron_right,
+                                            color: Colors.grey,
+                                          ),
+                                        ],
                                       )
                                     : Icon(
                                         Icons.lock_outline_rounded,
@@ -19748,22 +21346,32 @@ class TenantChatConversationScreen extends StatefulWidget {
 class _TenantChatConversationScreenState
     extends State<TenantChatConversationScreen> {
   final TextEditingController _messageController = TextEditingController();
-
   final ScrollController _scrollController = ScrollController();
+
+  final SupabaseClient _supabase = OpenNestStore.supabase;
+  RealtimeChannel? _messageChannel;
 
   List<Map<String, dynamic>> _messages = [];
   bool _loading = true;
   bool _sending = false;
+  Map<String, dynamic>? _replyingTo;
+  Map<String, dynamic>? _editingMessage;
+  String? _loadError;
 
   String get _receiverId => widget.contact['id']?.toString() ?? '';
-
   String get _contactName => widget.contact['name']?.toString() ?? 'Member';
+  String get _contactRole =>
+      widget.contact['type']?.toString().toLowerCase() ?? 'member';
+  String get _currentUserId =>
+      _supabase.auth.currentUser?.id ?? widget.currentUserId;
 
-  bool get _isLandlord => widget.contact['type'] == 'landlord';
+  bool get _isLandlord => _contactRole == 'landlord';
+  bool get _isOwner => _contactRole == 'owner';
 
   @override
   void initState() {
     super.initState();
+    _subscribeToMessages();
     _loadMessages();
   }
 
@@ -19771,91 +21379,341 @@ class _TenantChatConversationScreenState
   void dispose() {
     _messageController.dispose();
     _scrollController.dispose();
+    final channel = _messageChannel;
+    if (channel != null) {
+      unawaited(_supabase.removeChannel(channel));
+    }
     super.dispose();
+  }
+
+  void _subscribeToMessages() {
+    _messageChannel = _supabase
+        .channel('jumaa_chat_${widget.conversationId}_${widget.currentUserId}')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.insert,
+          schema: 'public',
+          table: 'messages',
+          callback: (payload) {
+            final row = Map<String, dynamic>.from(payload.newRecord);
+            if (row['conversation_id']?.toString() != widget.conversationId) {
+              return;
+            }
+            _upsertMessage(row);
+            if (row['receiver_id']?.toString() == _currentUserId) {
+              unawaited(_markMessageRead(row['id']?.toString() ?? ''));
+            }
+          },
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.update,
+          schema: 'public',
+          table: 'messages',
+          callback: (payload) {
+            final row = Map<String, dynamic>.from(payload.newRecord);
+            if (row['conversation_id']?.toString() == widget.conversationId) {
+              _upsertMessage(row);
+            }
+          },
+        )
+        .subscribe();
+  }
+
+  int _messageStatusRank(dynamic value) {
+    switch (value?.toString().toLowerCase()) {
+      case 'read':
+        return 2;
+      case 'delivered':
+        return 1;
+      default:
+        return 0;
+    }
+  }
+
+  void _upsertMessage(Map<String, dynamic> message) {
+    if (!mounted) return;
+    final id = message['id']?.toString() ?? '';
+    if (id.isEmpty) return;
+
+    setState(() {
+      final index = _messages.indexWhere(
+        (existing) => existing['id']?.toString() == id,
+      );
+      if (index == -1) {
+        _messages.add(message);
+      } else {
+        _messages[index] = {..._messages[index], ...message};
+      }
+      _messages.sort((a, b) {
+        final aDate = DateTime.tryParse(a['created_at']?.toString() ?? '') ??
+            DateTime.fromMillisecondsSinceEpoch(0);
+        final bDate = DateTime.tryParse(b['created_at']?.toString() ?? '') ??
+            DateTime.fromMillisecondsSinceEpoch(0);
+        return aDate.compareTo(bDate);
+      });
+    });
+    _scrollToBottom();
   }
 
   Future<void> _loadMessages() async {
     try {
-      final cutoff = DateTime.now().toUtc().subtract(const Duration(days: 30));
-
-      final response = await OpenNestStore.supabase
+      final response = await _supabase
           .from('messages')
           .select(
-            'id, sender_id, receiver_id, conversation_id, '
-            'message, status, created_at, delivered_at, read_at',
+            'id, sender_id, receiver_id, conversation_id, message, status, '
+            'created_at, delivered_at, read_at, deleted_for_everyone_at, '
+            'reply_to_message_id, edited_at',
           )
           .eq('conversation_id', widget.conversationId)
-          .gte('created_at', cutoff.toIso8601String())
           .order('created_at', ascending: true);
 
       if (!mounted) return;
-
+      final mergedById = <String, Map<String, dynamic>>{
+        for (final message in response)
+          message['id'].toString(): Map<String, dynamic>.from(message),
+      };
+      // Keep realtime events received while the history query was in flight.
+      for (final message in _messages) {
+        final id = message['id']?.toString() ?? '';
+        if (id.isEmpty) continue;
+        final loadedMessage = mergedById[id];
+        if (loadedMessage == null ||
+            _messageStatusRank(message['status']) >=
+                _messageStatusRank(loadedMessage['status'])) {
+          mergedById[id] = {...?loadedMessage, ...message};
+        }
+      }
+      final mergedMessages = mergedById.values.toList()
+        ..sort((a, b) {
+          final aDate = DateTime.tryParse(a['created_at']?.toString() ?? '') ??
+              DateTime.fromMillisecondsSinceEpoch(0);
+          final bDate = DateTime.tryParse(b['created_at']?.toString() ?? '') ??
+              DateTime.fromMillisecondsSinceEpoch(0);
+          return aDate.compareTo(bDate);
+        });
       setState(() {
-        _messages = List<Map<String, dynamic>>.from(response);
+        _messages = mergedMessages;
         _loading = false;
+        _loadError = null;
       });
-
       _scrollToBottom();
+      await _markVisibleMessagesRead();
     } catch (e) {
-      debugPrint('TENANT CHAT LOAD ERROR: $e');
-
+      debugPrint('JUMAA CHAT LOAD ERROR: $e');
       if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _loadError = 'Could not load this conversation. Check your connection and try again.';
+      });
+    }
+  }
 
-      setState(() => _loading = false);
+  Future<void> _markVisibleMessagesRead() async {
+    final unreadIds = _messages
+        .where(
+          (message) =>
+              message['receiver_id']?.toString() == _currentUserId &&
+              message['status']?.toString() != 'read',
+        )
+        .map((message) => message['id']?.toString() ?? '')
+        .where((id) => id.isNotEmpty)
+        .toList();
 
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('Could not load messages: $e')));
+    for (final id in unreadIds) {
+      await _markMessageRead(id);
+    }
+  }
+
+  Future<void> _markMessageRead(String messageId) async {
+    if (messageId.isEmpty || _currentUserId.isEmpty) return;
+    try {
+      final updated = await _supabase
+          .from('messages')
+          .update({
+            'status': 'read',
+            'read_at': DateTime.now().toUtc().toIso8601String(),
+          })
+          .eq('id', messageId)
+          .eq('receiver_id', _currentUserId)
+          .inFilter('status', ['sent', 'delivered'])
+          .select('id, status')
+          .maybeSingle();
+
+      if (updated == null || !mounted) return;
+      final index = _messages.indexWhere(
+        (message) => message['id']?.toString() == messageId,
+      );
+      if (index >= 0) {
+        setState(() {
+          _messages[index] = {
+            ..._messages[index],
+            'status': 'read',
+            'read_at': DateTime.now().toUtc().toIso8601String(),
+          };
+        });
+      }
+    } catch (e) {
+      debugPrint('JUMAA CHAT READ RECEIPT ERROR: $e');
     }
   }
 
   Future<void> _sendMessage() async {
     final text = _messageController.text.trim();
-
-    if (text.isEmpty || _sending || _receiverId.isEmpty) {
+    if (text.isEmpty || _sending) return;
+    if (_editingMessage != null) {
+      await _saveEditedMessage(text);
       return;
     }
 
-    setState(() {
-      _sending = true;
-    });
+    final authenticatedUserId = _supabase.auth.currentUser?.id;
+    if (authenticatedUserId == null || authenticatedUserId != widget.currentUserId) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Your session has changed. Please sign in again.')),
+      );
+      return;
+    }
+    if (_receiverId.isEmpty || _receiverId == authenticatedUserId) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('This contact is not available for messaging.')),
+      );
+      return;
+    }
 
+    setState(() => _sending = true);
     try {
-      await OpenNestStore.supabase.from('messages').insert({
-        'sender_id': widget.currentUserId,
+      await _supabase.from('messages').insert({
+        'sender_id': authenticatedUserId,
         'receiver_id': _receiverId,
         'conversation_id': widget.conversationId,
         'message': text,
         'status': 'sent',
+        if (_replyingTo != null)
+          'reply_to_message_id': _replyingTo!['id'],
       });
-
+      if (!mounted) return;
       _messageController.clear();
-
+      setState(() => _replyingTo = null);
       await _loadMessages();
     } catch (e) {
-      debugPrint('TENANT CHAT SEND ERROR: $e');
-
+      debugPrint('JUMAA CHAT SEND ERROR: $e');
       if (!mounted) return;
-
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('Could not send message: $e')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Message was not sent. Your text is still here. ($e)'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
     } finally {
-      if (mounted) {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  void _replyToConversationMessage(Map<String, dynamic> message) {
+    setState(() {
+      _editingMessage = null;
+      _replyingTo = message;
+      _messageController.clear();
+    });
+  }
+
+  void _editConversationMessage(Map<String, dynamic> message) {
+    setState(() {
+      _replyingTo = null;
+      _editingMessage = message;
+      _messageController.text = message['message']?.toString() ?? '';
+    });
+  }
+
+  Future<void> _saveEditedMessage(String text) async {
+    final message = _editingMessage;
+    if (message == null) return;
+    try {
+      await _supabase.rpc('edit_chat_message', params: {
+        'p_message_id': message['id'],
+        'p_new_message': text,
+      });
+      if (!mounted) return;
+      _upsertMessage({
+        ...message,
+        'message': text,
+        'edited_at': DateTime.now().toUtc().toIso8601String(),
+      });
+      setState(() {
+        _editingMessage = null;
+        _replyingTo = null;
+      });
+      _messageController.clear();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not edit message: $e')),
+      );
+    }
+  }
+
+  Future<void> _deleteTenantChatMessage(
+    Map<String, dynamic> message,
+    String scope,
+  ) async {
+    final messageId = message['id']?.toString() ?? '';
+    if (messageId.isEmpty) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Delete message?'),
+        content: Text(
+          scope == 'for_everyone'
+              ? 'Delete this message for both people? This can only be done within 15 minutes of sending.'
+              : 'Remove this message from your view only?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      await _supabase.rpc(
+        'delete_chat_message',
+        params: {'p_message_id': messageId, 'p_scope': scope},
+      );
+      if (!mounted) return;
+      if (scope == 'for_me') {
         setState(() {
-          _sending = false;
+          _messages.removeWhere((item) => item['id']?.toString() == messageId);
+        });
+      } else {
+        setState(() {
+          final index = _messages.indexWhere((item) => item['id']?.toString() == messageId);
+          if (index >= 0) {
+            _messages[index] = {
+              ..._messages[index],
+              'message': 'This message was deleted',
+              'deleted_for_everyone_at': DateTime.now().toUtc().toIso8601String(),
+            };
+          }
         });
       }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not delete message: $e')),
+      );
     }
   }
 
   void _scrollToBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!_scrollController.hasClients) {
-        return;
-      }
-
+      if (!_scrollController.hasClients) return;
       _scrollController.animateTo(
         _scrollController.position.maxScrollExtent,
-        duration: const Duration(milliseconds: 250),
+        duration: const Duration(milliseconds: 220),
         curve: Curves.easeOut,
       );
     });
@@ -19863,227 +21721,380 @@ class _TenantChatConversationScreenState
 
   String _formatTime(dynamic value) {
     final date = DateTime.tryParse(value?.toString() ?? '');
-
     if (date == null) return '';
-
     final local = date.toLocal();
-
-    return '${local.hour.toString().padLeft(2, '0')}:'
-        '${local.minute.toString().padLeft(2, '0')}';
+    final hour = local.hour % 12 == 0 ? 12 : local.hour % 12;
+    final minute = local.minute.toString().padLeft(2, '0');
+    final period = local.hour >= 12 ? 'PM' : 'AM';
+    return '$hour:$minute $period';
   }
 
-  Widget _buildBubble(Map<String, dynamic> message) {
-    final sender = message['sender_id']?.toString() ?? '';
+  Widget _buildStatus(Map<String, dynamic> message) {
+    final status = message['status']?.toString().toLowerCase() ?? 'sent';
+    final isRead = status == 'read';
+    final isDelivered = status == 'delivered' || isRead;
+    final icon = isDelivered ? Icons.done_all_rounded : Icons.done_rounded;
+    final color = isRead ? const Color(0xFF53BDEB) : Colors.white70;
+    final label = isRead ? 'Read' : isDelivered ? 'Delivered' : 'Sent';
 
-    final isMine = sender == widget.currentUserId;
+    return Tooltip(
+      message: label,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 14, color: color),
+          const SizedBox(width: 2),
+          Text(label, style: TextStyle(fontSize: 9, color: color)),
+        ],
+      ),
+    );
+  }
 
-    final text = message['message']?.toString() ?? '';
+  Widget _buildBubble(Map<String, dynamic> message, bool isDark) {
+    final isMine = message['sender_id']?.toString() == _currentUserId;
+    final wasDeleted = message['deleted_for_everyone_at'] != null;
+    final text = wasDeleted
+        ? 'This message was deleted'
+        : (message['message']?.toString() ?? '');
+    final bubbleColor = isMine
+        ? const Color(0xFF075E54)
+        : (isDark ? const Color(0xFF263432) : Colors.white);
+    final textColor = isMine
+        ? Colors.white
+        : (isDark ? Colors.white : const Color(0xFF17211F));
 
     return Align(
       alignment: isMine ? Alignment.centerRight : Alignment.centerLeft,
       child: Container(
-        constraints: const BoxConstraints(maxWidth: 290),
-        margin: const EdgeInsets.only(left: 8, right: 8, bottom: 5),
-        padding: const EdgeInsets.fromLTRB(10, 7, 8, 6),
+        constraints: BoxConstraints(
+          maxWidth: MediaQuery.sizeOf(context).width * 0.78,
+        ),
+        margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        padding: const EdgeInsets.fromLTRB(13, 9, 10, 7),
         decoration: BoxDecoration(
-          color: isMine ? const Color(0xFFD9FDD3) : Colors.white,
+          color: bubbleColor,
           borderRadius: BorderRadius.only(
-            topLeft: const Radius.circular(10),
-            topRight: const Radius.circular(10),
-            bottomLeft: Radius.circular(isMine ? 10 : 2),
-            bottomRight: Radius.circular(isMine ? 2 : 10),
+            topLeft: const Radius.circular(17),
+            topRight: const Radius.circular(17),
+            bottomLeft: Radius.circular(isMine ? 17 : 5),
+            bottomRight: Radius.circular(isMine ? 5 : 17),
           ),
           boxShadow: [
             BoxShadow(
-              color: Colors.black.withValues(alpha: 0.04),
-              blurRadius: 2,
+              color: Colors.black.withValues(alpha: isDark ? 0.12 : 0.045),
+              blurRadius: 5,
+              offset: const Offset(0, 2),
             ),
           ],
         ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.end,
+        child: Column(
+          crossAxisAlignment: isMine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
           children: [
-            Flexible(
-              child: Text(
-                text,
-                style: const TextStyle(fontSize: 14, height: 1.3),
-              ),
-            ),
-            const SizedBox(width: 7),
+            if (message['reply_to_message_id'] != null)
+              _buildConversationQuote(message['reply_to_message_id'].toString(), isMine),
+            if (message['edited_at'] != null)
+              Text('(edited)', style: TextStyle(fontSize: 10, color: isMine ? Colors.white70 : Colors.grey.shade600)),
             Text(
-              _formatTime(message['created_at']),
-              style: TextStyle(fontSize: 9, color: Colors.grey.shade600),
+              text,
+              style: TextStyle(fontSize: 14.5, height: 1.38, color: textColor),
             ),
-            if (isMine) ...[
-              const SizedBox(width: 3),
-              Icon(
-                message['status'] == 'read' ? Icons.done_all : Icons.done,
-                size: 13,
-                color: message['status'] == 'read'
-                    ? const Color(0xFF53BDEB)
-                    : Colors.grey,
-              ),
-            ],
+            const SizedBox(height: 5),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  _formatTime(message['created_at']),
+                  style: TextStyle(
+                    fontSize: 10,
+                    color: isMine
+                        ? Colors.white70
+                        : (isDark ? Colors.white54 : Colors.grey.shade600),
+                  ),
+                ),
+                if (isMine) ...[
+                  const SizedBox(width: 7),
+                  _buildStatus(message),
+                ],
+                if (!wasDeleted)
+                  PopupMenuButton<String>(
+                    tooltip: 'Message options',
+                    padding: EdgeInsets.zero,
+                    iconSize: 17,
+                    icon: Icon(
+                      Icons.more_horiz,
+                      color: isMine ? Colors.white70 : (isDark ? Colors.white54 : Colors.grey.shade600),
+                    ),
+                    onSelected: (action) {
+                      if (action == 'reply') _replyToConversationMessage(message);
+                      if (action == 'edit') _editConversationMessage(message);
+                      if (action == 'for_me' || action == 'for_everyone') {
+                        _deleteTenantChatMessage(message, action);
+                      }
+                    },
+                    itemBuilder: (context) => [
+                      const PopupMenuItem(value: 'reply', child: Text('Reply')),
+                      if (isMine &&
+                          DateTime.tryParse(message['created_at']?.toString() ?? '') != null &&
+                          DateTime.now().toUtc().difference(DateTime.parse(message['created_at'].toString()).toUtc()) <= const Duration(minutes: 15))
+                        const PopupMenuItem(value: 'edit', child: Text('Edit')),
+                      const PopupMenuItem(
+                        value: 'for_me',
+                        child: Text('Delete for me'),
+                      ),
+                      if (isMine &&
+                          DateTime.tryParse(message['created_at']?.toString() ?? '') != null &&
+                          DateTime.now().toUtc().difference(
+                            DateTime.parse(message['created_at'].toString()).toUtc(),
+                          ) <= const Duration(minutes: 15))
+                        const PopupMenuItem(
+                          value: 'for_everyone',
+                          child: Text('Delete for everyone'),
+                        ),
+                    ],
+                  ),
+              ],
+            ),
           ],
         ),
       ),
     );
   }
 
-  Widget _buildInput() {
+  Widget _buildConversationQuote(String replyId, bool isMine) {
+    Map<String, dynamic>? original;
+    for (final item in _messages) {
+      if (item['id']?.toString() == replyId) { original = item; break; }
+    }
     return Container(
-      padding: const EdgeInsets.fromLTRB(8, 7, 8, 8),
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 7),
+      padding: const EdgeInsets.all(8),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: Colors.black.withValues(alpha: isMine ? 0.14 : 0.06),
+        borderRadius: BorderRadius.circular(8),
+        border: const Border(left: BorderSide(color: Color(0xFF128C7E), width: 3)),
+      ),
+      child: Text(original?['message']?.toString() ?? 'Original message',
+        maxLines: 2, overflow: TextOverflow.ellipsis,
+        style: TextStyle(fontSize: 12, color: isMine ? Colors.white70 : Colors.grey.shade700)),
+    );
+  }
+
+  Widget _buildReplyEditBanner() {
+    final target = _editingMessage ?? _replyingTo!;
+    final editing = _editingMessage != null;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 8),
+      color: Theme.of(context).colorScheme.surfaceContainerHighest,
+      child: Row(children: [
+        Icon(editing ? Icons.edit : Icons.reply, size: 18),
+        const SizedBox(width: 8),
+        Expanded(child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(editing ? 'Editing message' : 'Replying to message',
+              style: const TextStyle(fontWeight: FontWeight.bold)),
+            Text(target['message']?.toString() ?? '', maxLines: 1, overflow: TextOverflow.ellipsis),
+          ],
+        )),
+        IconButton(
+          tooltip: 'Cancel',
+          onPressed: () => setState(() {
+            _editingMessage = null;
+            _replyingTo = null;
+            _messageController.clear();
+          }),
+          icon: const Icon(Icons.close),
+        ),
+      ]),
+    );
+  }
+
+  Widget _buildComposer(bool isDark) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 9, 12, 10),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF151D1B) : Colors.white,
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.08),
-            blurRadius: 8,
+            color: Colors.black.withValues(alpha: 0.06),
+            blurRadius: 9,
             offset: const Offset(0, -2),
           ),
         ],
       ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          Expanded(
-            child: TextField(
-              controller: _messageController,
-              minLines: 1,
-              maxLines: 5,
-              textInputAction: TextInputAction.newline,
-              decoration: InputDecoration(
-                hintText: 'Type a message...',
-                filled: true,
-                fillColor: const Color(0xFFF2F3F5),
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 11,
-                ),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(24),
-                  borderSide: BorderSide.none,
-                ),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(24),
-                  borderSide: BorderSide.none,
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(24),
-                  borderSide: const BorderSide(color: Color(0xFF075E54)),
+      child: SafeArea(
+        top: false,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _messageController,
+                minLines: 1,
+                maxLines: 5,
+                textCapitalization: TextCapitalization.sentences,
+                textInputAction: TextInputAction.newline,
+                decoration: InputDecoration(
+                  hintText: 'Write a message...',
+                  filled: true,
+                  fillColor: isDark ? const Color(0xFF263432) : const Color(0xFFF2F5F4),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 17, vertical: 12),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(24),
+                    borderSide: BorderSide.none,
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(24),
+                    borderSide: BorderSide.none,
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(24),
+                    borderSide: const BorderSide(color: Color(0xFF128C7E)),
+                  ),
                 ),
               ),
-              onSubmitted: (_) => _sendMessage(),
             ),
-          ),
-          const SizedBox(width: 7),
-          Material(
-            color: const Color(0xFF075E54),
-            shape: const CircleBorder(),
-            child: InkWell(
-              customBorder: const CircleBorder(),
-              onTap: _sending ? null : _sendMessage,
-              child: Padding(
-                padding: const EdgeInsets.all(13),
-                child: _sending
-                    ? const SizedBox(
-                        height: 20,
-                        width: 20,
-                        child: CircularProgressIndicator(
-                          color: Colors.white,
-                          strokeWidth: 2,
-                        ),
-                      )
-                    : const Icon(Icons.send, color: Colors.white, size: 21),
+            const SizedBox(width: 9),
+            Material(
+              color: _sending ? const Color(0xFF6F918B) : const Color(0xFF075E54),
+              shape: const CircleBorder(),
+              child: InkWell(
+                customBorder: const CircleBorder(),
+                onTap: _sending ? null : _sendMessage,
+                child: Padding(
+                  padding: const EdgeInsets.all(13),
+                  child: _sending
+                      ? const SizedBox(
+                          height: 20,
+                          width: 20,
+                          child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+                        )
+                      : const Icon(Icons.send_rounded, color: Colors.white, size: 21),
+                ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final roleLabel = _isOwner
+        ? 'Property owner'
+        : _isLandlord
+            ? 'Landlord'
+            : _contactRole == 'tenant'
+                ? 'Tenant'
+                : 'Member';
+
     return Scaffold(
-      backgroundColor: const Color(0xFFEFE7DE),
+      backgroundColor: isDark ? const Color(0xFF101716) : const Color(0xFFF1F5F3),
       appBar: AppBar(
-        toolbarHeight: 58,
         elevation: 0,
         backgroundColor: const Color(0xFF075E54),
         foregroundColor: Colors.white,
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back),
-          onPressed: () => Navigator.pop(context),
-        ),
-        titleSpacing: 0,
+        titleSpacing: 4,
         title: Row(
           children: [
             CircleAvatar(
-              radius: 18,
+              radius: 19,
               backgroundColor: const Color(0xFF128C7E),
               child: Icon(
-                _isLandlord ? Icons.home_work_outlined : Icons.person_outline,
+                _isOwner
+                    ? Icons.apartment_rounded
+                    : _isLandlord
+                        ? Icons.home_work_outlined
+                        : Icons.person_outline_rounded,
                 color: Colors.white,
                 size: 20,
               ),
             ),
-            const SizedBox(width: 9),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  _contactName,
-                  style: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600,
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    _contactName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
                   ),
-                ),
-                Text(
-                  _isLandlord ? 'Landlord' : 'Tenant',
-                  style: const TextStyle(fontSize: 11, color: Colors.white70),
-                ),
-              ],
+                  Text(
+                    '$roleLabel • Private apartment chat',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 10, color: Colors.white70),
+                  ),
+                ],
+              ),
             ),
           ],
         ),
       ),
-      body: SafeArea(
-        child: Column(
-          children: [
-            Expanded(
-              child: _loading
-                  ? const Center(child: CircularProgressIndicator())
-                  : RefreshIndicator(
-                      onRefresh: _loadMessages,
-                      child: _messages.isEmpty
-                          ? ListView(
-                              physics: const AlwaysScrollableScrollPhysics(),
-                              children: const [
-                                SizedBox(height: 230),
-                                Center(
-                                  child: Text(
-                                    'No messages yet',
-                                    style: TextStyle(color: Colors.grey),
+      body: Column(
+        children: [
+          Expanded(
+            child: _loading
+                ? const Center(child: CircularProgressIndicator())
+                : _loadError != null
+                    ? Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.cloud_off_rounded, size: 42, color: Colors.grey),
+                              const SizedBox(height: 12),
+                              Text(_loadError!, textAlign: TextAlign.center),
+                              const SizedBox(height: 12),
+                              FilledButton.icon(
+                                onPressed: _loadMessages,
+                                icon: const Icon(Icons.refresh_rounded),
+                                label: const Text('Try again'),
+                              ),
+                            ],
+                          ),
+                        ),
+                      )
+                    : RefreshIndicator(
+                        onRefresh: _loadMessages,
+                        child: _messages.isEmpty
+                            ? ListView(
+                                physics: const AlwaysScrollableScrollPhysics(),
+                                children: const [
+                                  SizedBox(height: 190),
+                                  Icon(Icons.forum_outlined, size: 44, color: Colors.grey),
+                                  SizedBox(height: 12),
+                                  Center(child: Text('No messages yet', style: TextStyle(color: Colors.grey))),
+                                  SizedBox(height: 6),
+                                  Center(
+                                    child: Text(
+                                      'Send a message to start the conversation.',
+                                      style: TextStyle(color: Colors.grey, fontSize: 12),
+                                    ),
                                   ),
-                                ),
-                              ],
-                            )
-                          : ListView.builder(
-                              controller: _scrollController,
-                              physics: const AlwaysScrollableScrollPhysics(),
-                              padding: const EdgeInsets.only(top: 8, bottom: 8),
-                              itemCount: _messages.length,
-                              itemBuilder: (context, index) {
-                                return _buildBubble(_messages[index]);
-                              },
-                            ),
-                    ),
-            ),
-            _buildInput(),
-          ],
-        ),
+                                ],
+                              )
+                            : ListView.builder(
+                                controller: _scrollController,
+                                physics: const AlwaysScrollableScrollPhysics(),
+                                padding: const EdgeInsets.only(top: 12, bottom: 14),
+                                itemCount: _messages.length,
+                                itemBuilder: (context, index) =>
+                                    _buildBubble(_messages[index], isDark),
+                              ),
+                      ),
+          ),
+          if (_replyingTo != null || _editingMessage != null)
+            _buildReplyEditBanner(),
+          _buildComposer(isDark),
+        ],
       ),
     );
   }

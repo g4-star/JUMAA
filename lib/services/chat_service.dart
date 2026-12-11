@@ -60,16 +60,9 @@ class ChatService {
         .eq('conversation_id', conversationId)
         .order('created_at', ascending: true);
 
-    return response.map<Message>((row) {
-      return Message(
-        id: row['id'].toString(),
-        conversationId: row['conversation_id'].toString(),
-        senderId: row['sender_id'].toString(),
-        content: row['message'].toString(),
-        contentType: 'text',
-        createdAt: DateTime.parse(row['created_at'].toString()),
-      );
-    }).toList();
+    return response
+        .map<Message>((row) => _messageFromDatabaseRow(row))
+        .toList();
   }
 
   // ============================================================
@@ -80,6 +73,7 @@ class ChatService {
     required String conversationId,
     required String receiverId,
     required String message,
+    String? replyToMessageId,
   }) async {
     final userId = currentUserId;
 
@@ -99,6 +93,7 @@ class ChatService {
       'conversation_id': conversationId,
       'message': text,
       'status': 'sent',
+      'reply_to_message_id': ?replyToMessageId,
     });
   }
 
@@ -117,26 +112,53 @@ class ChatService {
           table: 'messages',
           callback: (payload) {
             final row = payload.newRecord;
-
-            if (row['conversation_id'].toString() != conversationId) {
-              return;
-            }
-
-            controller.add(
-              Message(
-                id: row['id'].toString(),
-                conversationId: row['conversation_id'].toString(),
-                senderId: row['sender_id'].toString(),
-                content: row['message'].toString(),
-                contentType: 'text',
-                createdAt: DateTime.parse(row['created_at'].toString()),
-              ),
-            );
+            if (row['conversation_id'].toString() != conversationId) return;
+            controller.add(_messageFromDatabaseRow(row));
+          },
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.update,
+          schema: 'public',
+          table: 'messages',
+          callback: (payload) {
+            final row = payload.newRecord;
+            if (row['conversation_id'].toString() != conversationId) return;
+            controller.add(_messageFromDatabaseRow(row));
           },
         )
         .subscribe();
 
     return controller.stream;
+  }
+
+  Message _messageFromDatabaseRow(Map<String, dynamic> row) {
+    return Message.fromMap({
+      ...row,
+      'content': row['message'],
+    });
+  }
+
+  Future<void> editMessage({
+    required String messageId,
+    required String newMessage,
+  }) async {
+    await supabase.rpc(
+      'edit_chat_message',
+      params: {
+        'p_message_id': messageId,
+        'p_new_message': newMessage.trim(),
+      },
+    );
+  }
+
+  Future<void> deleteMessage({
+    required String messageId,
+    required String scope,
+  }) async {
+    await supabase.rpc(
+      'delete_chat_message',
+      params: {'p_message_id': messageId, 'p_scope': scope},
+    );
   }
 
   // ============================================================
