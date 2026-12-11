@@ -19,6 +19,8 @@ on:
       - feature/owner-account-subscription-lifecycle
     paths:
       - 'supabase/functions/send-jumaa-notification/**'
+      - 'supabase/functions/send-email/**'
+      - 'supabase/functions/phone-login/**'
       - 'supabase/functions/delete-tenant-account/**'
       - 'supabase/functions/paystack-webhook/**'
       - 'supabase/functions/initialize-owner-subscription-payment/**'
@@ -40,7 +42,7 @@ jobs:
         with:
           deno-version: v2.x
 
-      - name: Type-check notification functions
+      - name: Type-check critical Edge Functions
         run: |
           deno check \
             supabase/functions/send-jumaa-notification/index.ts \
