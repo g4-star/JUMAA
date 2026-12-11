@@ -68,7 +68,7 @@ Deno.serve(async (req) => {
     if (!BREVO_API_KEY) {
       throw new Error('BREVO_API_KEY is not configured.');
     }
-    if (!EMAIL_FROM || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(EMAIL_FROM)) {
+    if (!EMAIL_FROM || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(EMAIL_FROM)) {
       throw new Error('EMAIL_FROM must be configured as a verified sender email address.');
     }
 
