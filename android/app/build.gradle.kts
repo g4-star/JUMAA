@@ -1,5 +1,14 @@
 import java.util.Properties
 
+plugins {
+    id("com.android.application")
+    // START: FlutterFire Configuration
+    id("com.google.gms.google-services")
+    // END: FlutterFire Configuration
+    // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
+    id("dev.flutter.flutter-gradle-plugin")
+}
+
 val releaseKeystoreProperties = Properties()
 val releaseKeystorePropertiesFile = rootProject.file("key.properties")
 if (releaseKeystorePropertiesFile.exists()) {
@@ -24,15 +33,6 @@ if (releaseSigningRequested && missingReleaseSigningProperties.isNotEmpty()) {
             missingReleaseSigningProperties.joinToString(", ") +
             ". Never commit key.properties or the keystore."
     )
-}
-
-plugins {
-    id("com.android.application")
-    // START: FlutterFire Configuration
-    id("com.google.gms.google-services")
-    // END: FlutterFire Configuration
-    // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
-    id("dev.flutter.flutter-gradle-plugin")
 }
 
 android {
