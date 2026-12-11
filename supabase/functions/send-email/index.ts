@@ -3,7 +3,7 @@ import { corsHeaders } from '../_shared/cors.ts';
 const BREVO_API_KEY = Deno.env.get('BREVO_API_KEY');
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL');
 const SUPABASE_ANON_KEY = Deno.env.get('SUPABASE_ANON_KEY');
-const EMAIL_FROM = Deno.env.get('EMAIL_FROM') ?? 'JUMAA <your-verified-email@example.com>';
+const EMAIL_FROM = Deno.env.get('EMAIL_FROM')?.trim();
 
 interface EmailRequest {
   to: string;
@@ -67,6 +67,9 @@ Deno.serve(async (req) => {
 
     if (!BREVO_API_KEY) {
       throw new Error('BREVO_API_KEY is not configured.');
+    }
+    if (!EMAIL_FROM || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(EMAIL_FROM)) {
+      throw new Error('EMAIL_FROM must be configured as a verified sender email address.');
     }
 
     const body = await req.json() as Partial<EmailRequest>;
