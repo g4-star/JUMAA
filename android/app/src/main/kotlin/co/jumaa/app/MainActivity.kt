@@ -1,4 +1,4 @@
-package com.example.apartment_app
+package co.jumaa.app
 
 import io.flutter.embedding.android.FlutterActivity
 
